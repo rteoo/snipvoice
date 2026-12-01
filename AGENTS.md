@@ -1,7 +1,7 @@
 # Snipvoice
 
 Snipvoice is a standalone local push-to-talk tray app extracted from Sniptype.
-Read the active runtime's global operator contract and SOUL.md before work.
+Read the active runtime's global operator contract before work.
 
 ## Architecture and safety
 
