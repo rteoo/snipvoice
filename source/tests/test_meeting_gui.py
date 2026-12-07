@@ -485,6 +485,10 @@ class MeetingGuiLogicTests(unittest.TestCase):
         view.detail_sections.current = "transcript"
         view._cycle_detail_section(-1)
         view.detail_sections.user_select.assert_called_with("files")
+        # Every stop is a section that exists: Chat left the details in 1.4.0.
+        view.detail_sections.current = "summary"
+        view._cycle_detail_section(1)
+        view.detail_sections.user_select.assert_called_with("files")
 
     def test_cancel_rename_restores_saved_title_without_dispatching(self):
         view = MeetingWindow.__new__(MeetingWindow)
@@ -3695,7 +3699,7 @@ class MeetingWindowSmokeTests(unittest.TestCase):
         view._show_library_detail(True)
         for text in ("", "Saved summary"):
             view._show_summary(text)
-            for section in ("transcript", "summary", "ask", "files"):
+            for section in ("transcript", "summary", "files"):
                 view.detail_sections.select(section)
                 for setup in (False, True):
                     if section == "summary" and bool(view.summary_setup.winfo_manager()) != setup:

@@ -1265,7 +1265,7 @@ class MeetingWindow:
     def _cycle_detail_section(self, step):
         if self._visible_destination() != "library" or not self.selected:
             return None
-        keys = ("transcript", "summary", "ask", "files")
+        keys = ("transcript", "summary", "files")
         current = self.detail_sections.current
         self.detail_sections.user_select(keys[(keys.index(current) + step) % len(keys)])
         return "break"
