@@ -7,8 +7,8 @@ track; left alone it would be transcribed twice. Two checks remove it:
 
 - before recognition, a microphone frame only counts as speech when it is at
   least half as loud as the loudest call audio around it;
-- after recognition, a microphone sentence that repeats what the call said at
-  the same moment is dropped.
+- after recognition, the words a microphone chunk repeats from what the call
+  said at the same moment are dropped.
 
 The level rules and thresholds follow omarchy-meeting-recorder (MIT,
 https://github.com/jankeesvw/omarchy-meeting-recorder), reworked to read each
@@ -36,15 +36,19 @@ TARGET_LEVEL = 0.1
 # Below about -50 dBFS there is no speech to find.
 SILENT_LEVEL = 0.003
 MIN_ACTIVE_LEVEL = 0.002
-# A microphone sentence is compared with what the call said within this margin.
-ECHO_TEXT_SECONDS = 2.0
+# Echo is heard while the call speaks. Padding alone makes back-to-back turns
+# overlap by 0.6 s, so a reply that repeats the question is not compared.
+MIN_ECHO_OVERLAP_SECONDS = 1.0
+# ceiling: six words in a row matching the call is taken as echo even inside
+# a longer sentence; "na quinta de manhã" is a reused phrase, not an echo.
+# Tune against real loudspeaker recordings.
+MIN_ECHO_RUN_WORDS = 6
 # ceiling: two days of 30 ms frames (about 46 MB of levels per track). A
 # timestamp beyond it is damage, not a meeting; raise only with a streaming
 # percentile.
 MAX_TIMELINE_SECONDS = 48 * 3600.0
 
 TRACKS = ("microphone", "system")
-_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
 @dataclass(frozen=True)
@@ -214,28 +218,76 @@ def plan_conversation(microphone, system, max_seconds):
 
 
 def _words(text):
-    words = (re.sub(r"^\W+|\W+$", "", word).lower() for word in text.split())
-    return [word for word in words if word]
+    return re.findall(r"\w+", text.lower())
 
 
 def _trigrams(words):
     return [" ".join(words[index:index + 3]) for index in range(len(words) - 2)]
 
 
-def remove_echo(text, call_texts):
-    """Drop the sentences of ``text`` that repeat what the call said nearby.
+def _spans(flags):
+    """``(first, end)`` index pairs of each run of true values."""
+    first = None
+    for index, flag in enumerate([*flags, False]):
+        if flag and first is None:
+            first = index
+        elif not flag and first is not None:
+            yield first, index
+            first = None
 
-    A sentence is echo when at least half of its word trigrams also appear in
-    ``call_texts``. Sentences under three words are kept: at the width of a
-    whole chunk a "yes" or "ok" matches the other side by chance.
+
+def remove_echo(text, call_texts):
+    """Drop the words of ``text`` that repeat what the call said meanwhile.
+
+    Words count as repeated when they sit in a three-word sequence the call
+    also said. Such a run is echo when it is at least six words long or
+    makes up half of its sentence; a shorter match is someone reusing a
+    phrase. The recognizer often fuses echo and the local voice into one
+    sentence, so only the run is removed, together with any leftover of one
+    or two words, and the rest of the sentence stays.
     """
     heard = {trigram for other in call_texts for trigram in _trigrams(_words(other))}
-    if not heard:
+    tokens = text.split()
+    # One entry per word; a token such as "sexta-feira" holds two.
+    owners = [index for index, token in enumerate(tokens) for _word in _words(token)]
+    words = _words(text)
+    repeated = [False] * len(words)
+    for index, trigram in enumerate(_trigrams(words)):
+        if trigram in heard:
+            repeated[index:index + 3] = [True] * 3
+    if not any(repeated):
         return text
-    kept = []
-    for sentence in _SENTENCE_END.split(text):
-        own = _trigrams(_words(sentence))
-        if own and sum(trigram in heard for trigram in own) * 2 >= len(own):
+    removed = [False] * len(words)
+    sentence_start = 0
+    for index, owner in enumerate(owners):
+        last = index + 1 == len(words)
+        if not last and not (owners[index + 1] != owner and tokens[owner][-1] in ".!?…"):
             continue
-        kept.append(sentence)
-    return " ".join(kept).strip()
+        sentence = range(sentence_start, index + 1)
+        sentence_start = index + 1
+        flags = [repeated[position] for position in sentence]
+        echo = [span for span in _spans(flags)
+                if span[1] - span[0] >= MIN_ECHO_RUN_WORDS or sum(flags) * 2 >= len(flags)]
+        if not echo:
+            continue
+        kept = [True] * len(flags)
+        for first, end in echo:
+            kept[first:end] = [False] * (end - first)
+        for first, end in _spans(kept):
+            if end - first < 3:
+                kept[first:end] = [False] * (end - first)
+        for position, keep in zip(sentence, kept):
+            removed[position] = not keep
+    dropped = {owner for owner, gone in zip(owners, removed) if gone}
+    spoken = {owner for owner, gone in zip(owners, removed) if not gone}
+    result = []
+    keeping = True
+    for index, token in enumerate(tokens):
+        if index in spoken:
+            keeping = True
+        elif index in dropped:
+            keeping = False
+        # A token without a word (a dash, a quote) follows the word before it.
+        if keeping:
+            result.append(token)
+    return " ".join(result)

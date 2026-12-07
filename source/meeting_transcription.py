@@ -12,7 +12,12 @@ import sys
 import threading
 
 from i18n import N_, tr
-from meeting_conversation import ECHO_TEXT_SECONDS, measure_levels, plan_conversation, remove_echo
+from meeting_conversation import (
+    MIN_ECHO_OVERLAP_SECONDS,
+    measure_levels,
+    plan_conversation,
+    remove_echo,
+)
 from voice_activity import SileroVoiceActivity, VoiceActivityError
 from voice_provider import LocalVoiceProvider
 from voice_resampler import StreamingResampler
@@ -363,8 +368,8 @@ class MeetingTranscriber:
 
         Segments reach the revision in start order, so its readers see the two
         sides interleaved. A microphone chunk is recognized only after every
-        call chunk that could have leaked into it, which is what lets its echo
-        be told from the local voice.
+        call chunk that overlaps it, which is what lets its echo be told from
+        the local voice.
         """
         def events(track):
             source = self.store.iter_audio(session_id, track=track)
@@ -388,8 +393,8 @@ class MeetingTranscriber:
         waiting = sorted(chunk.start for chunk in plan
                          if self._segment_id(chunk.track, chunk.start, chunk.end) not in done)
         finished = []
-        order = sorted(plan, key=lambda chunk: chunk.start if chunk.track == "system"
-                       else chunk.end + ECHO_TEXT_SECONDS)
+        order = sorted(plan, key=lambda chunk: (chunk.start, 0) if chunk.track == "system"
+                       else (chunk.end, 1))
         try:
             for index, chunk in enumerate(order):
                 segment_id = self._segment_id(chunk.track, chunk.start, chunk.end)
@@ -403,8 +408,8 @@ class MeetingTranscriber:
                 else:
                     segment["text"] = remove_echo(segment["text"], [
                         other["text"] for other in call
-                        if other["start"] < chunk.end + ECHO_TEXT_SECONDS
-                        and chunk.start < other["end"] + ECHO_TEXT_SECONDS])
+                        if min(chunk.end, other["end"]) - max(chunk.start, other["start"])
+                        >= MIN_ECHO_OVERLAP_SECONDS])
                 waiting.remove(chunk.start)
                 heapq.heappush(finished, (chunk.start, index, segment))
                 # Nothing still to recognize starts before these, so their order is final.

@@ -319,8 +319,8 @@ class MeetingTranscriptionTests(unittest.TestCase):
 class ScriptedProvider(FakeProvider):
     """Answers each chunk with the next scripted text, in recognition order.
 
-    A microphone chunk is recognized after every call chunk that starts within
-    two seconds of its end, so the call's reply can come before it here.
+    A microphone chunk is recognized after every call chunk that starts before
+    it ends, so the two sides are not always asked in spoken order.
     """
 
     def __init__(self, texts):
@@ -365,7 +365,7 @@ class ConversationTranscriptionTests(unittest.TestCase):
     def test_each_side_keeps_its_track_and_lines_follow_the_conversation(self):
         self._record("system", [0.1] * 30 + [self.QUIET] * 40 + [0.1] * 30)
         self._record("microphone", [self.QUIET] * 40 + [0.1] * 20 + [self.QUIET] * 40)
-        provider = ScriptedProvider(["Bom dia, tudo certo?", "Então vamos começar.", "Tudo certo por aqui."])
+        provider = ScriptedProvider(["Bom dia, tudo certo?", "Tudo certo por aqui.", "Então vamos começar."])
         segments = self._transcribe(provider)
         self.assertEqual([(item["track"], item["text"]) for item in segments], [
             ("system", "Bom dia, tudo certo?"),
@@ -422,10 +422,10 @@ class ConversationTranscriptionTests(unittest.TestCase):
     def test_resume_recognizes_only_the_missing_chunks_and_keeps_the_order(self):
         self._record("system", [0.1] * 30 + [self.QUIET] * 40 + [0.1] * 30)
         self._record("microphone", [self.QUIET] * 40 + [0.1] * 20 + [self.QUIET] * 40)
-        first = self._transcribe(ScriptedProvider(["um", "três", "dois"]))
+        first = self._transcribe(ScriptedProvider(["um", "dois", "três"]))
         revision = self.store.begin_revision(self.session, "balanced", "pt-BR")
         self.store.add_transcript(self.session, revision, first[0])
-        provider = ScriptedProvider(["três de novo", "dois de novo"])
+        provider = ScriptedProvider(["dois de novo", "três de novo"])
         resumed = self._transcribe(provider, revision=revision)
         self.assertEqual([item["text"] for item in resumed], ["um", "dois de novo", "três de novo"])
         self.assertEqual([item["id"] for item in resumed], [item["id"] for item in first])

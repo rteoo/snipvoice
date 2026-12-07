@@ -127,6 +127,18 @@ class RemoveEchoTests(unittest.TestCase):
         self.assertEqual(remove_echo("Sim. Ok.", theirs), "Sim. Ok.")
         self.assertEqual(remove_echo("Preciso sair mais cedo hoje.", theirs), "Preciso sair mais cedo hoje.")
 
+    def test_your_words_survive_when_the_recognizer_fuses_them_with_echo(self):
+        theirs = ["Perfeito. Então precisamos decidir se o lançamento fica para outubro ou para novembro."]
+        mine = ("Perfeito! Então precisamos decidir se o lançamento fica para outubro ou para novembro "
+                "novembro, porque a equipe de suporte ainda está em treinamento.")
+        self.assertEqual(remove_echo(mine, theirs),
+                         "novembro, porque a equipe de suporte ainda está em treinamento.")
+
+    def test_reusing_a_short_phrase_of_the_call_is_not_echo(self):
+        theirs = ["Podemos entregar na quinta de manhã se o fornecedor confirmar hoje."]
+        mine = "Eu acho que na quinta de manhã fica apertado para o time inteiro."
+        self.assertEqual(remove_echo(mine, theirs), mine)
+
     def test_nothing_heard_on_the_call_changes_nothing(self):
         self.assertEqual(remove_echo("  Texto intacto.  ", []), "  Texto intacto.  ")
 
