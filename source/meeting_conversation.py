@@ -36,8 +36,10 @@ TARGET_LEVEL = 0.1
 # Below about -50 dBFS there is no speech to find.
 SILENT_LEVEL = 0.003
 MIN_ACTIVE_LEVEL = 0.002
-# Echo is heard while the call speaks. Padding alone makes back-to-back turns
-# overlap by 0.6 s, so a reply that repeats the question is not compared.
+# Echo is recorded while the call speaks, so a microphone chunk is compared
+# only with call chunks it shares this much time with, and only when both
+# sides sounded at once for as long. Padding alone makes back-to-back turns
+# overlap by 0.6 s; a reply that repeats the question is not compared.
 MIN_ECHO_OVERLAP_SECONDS = 1.0
 # ceiling: six words in a row matching the call is taken as echo even inside
 # a longer sentence; "na quinta de manhã" is a reused phrase, not an echo.
@@ -53,11 +55,16 @@ TRACKS = ("microphone", "system")
 
 @dataclass(frozen=True)
 class Chunk:
-    """One stretch of one track to recognize, in meeting-timeline seconds."""
+    """One stretch of one track to recognize, in meeting-timeline seconds.
+
+    ``call_seconds`` is how long the local voice and the call sounded at once
+    inside a microphone chunk; echo can only have been recorded then.
+    """
 
     track: str
     start: float
     end: float
+    call_seconds: float = 0.0
 
 
 def _numpy():
@@ -128,17 +135,21 @@ def _active_frames(levels, *, adaptive):
     third of the way from its floor up to its speech level, between 3 and
     12 dB: on a noisy microphone speech stands only 10 to 15 dB over the
     floor, and a fixed 12 dB would drop most of it.
+
+    Music or steady noise under the call leaves it no quiet tenth, and four
+    times that floor would sit above the speech itself. The bar then stops
+    at half the speaking level, so the side is transcribed instead of lost.
     """
     np = _numpy()
     ordered = np.sort(levels)
     floor = float(ordered[levels.size // 10])
+    speech = float(ordered[min(levels.size * 95 // 100, levels.size - 1)])
     if adaptive:
-        speech = float(ordered[min(levels.size * 95 // 100, levels.size - 1)])
         gap_db = 20.0 * math.log10(max(speech, 1e-9) / max(floor, 1e-9))
-        margin = 10.0 ** (min(12.0, max(3.0, gap_db / 3.0)) / 20.0)
+        bar = floor * 10.0 ** (min(12.0, max(3.0, gap_db / 3.0)) / 20.0)
     else:
-        margin = 4.0
-    return levels >= max(floor * margin, MIN_ACTIVE_LEVEL)
+        bar = min(floor * 4.0, speech / 2.0)
+    return levels >= max(bar, MIN_ACTIVE_LEVEL)
 
 
 def _runs(active):
@@ -204,12 +215,18 @@ def plan_conversation(microphone, system, max_seconds):
     duration = frames * FRAME_SECONDS
     own = _levelled(*microphone, frames)
     call = _levelled(*system, frames)
-    sides = (
-        ("microphone", own, _own_speech_frames(own, call)),
-        ("system", call, _active_frames(call, adaptive=False)),
-    )
+    speaking = _own_speech_frames(own, call)
+    call_speaking = _active_frames(call, adaptive=False)
+    both = speaking & call_speaking
+
+    def call_seconds(track, start, end):
+        if track != "microphone":
+            return 0.0
+        return float(both[int(start / FRAME_SECONDS):math.ceil(end / FRAME_SECONDS)].sum()) * FRAME_SECONDS
+
+    sides = (("microphone", own, speaking), ("system", call, call_speaking))
     chunks = [
-        Chunk(track, start, end)
+        Chunk(track, start, end, call_seconds(track, start, end))
         for track, levels, active in sides
         for region in _regions(active, duration)
         for start, end in _split(*region, levels, max_seconds)

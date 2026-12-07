@@ -7635,7 +7635,9 @@ class MeetingWindow:
 
     def _select_playback_segment(self, position, track):
         for key, segment in self.segments.items():
-            if not isinstance(segment, dict) or segment.get("track") != track:
+            # The final audio keeps the meeting clock of the tracks it mixes,
+            # so it follows the segments of either side.
+            if not isinstance(segment, dict) or (track != "final" and segment.get("track") != track):
                 continue
             try:
                 start = float(segment.get("start", 0))

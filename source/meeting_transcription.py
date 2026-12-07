@@ -62,13 +62,19 @@ def _pcm_to_mono(payload, channels):
     if sys.byteorder != "little":
         values.byteswap()
     if channels == 1:
-        return array.array("d", values)
-    # Not sum(): since Python 3.12 it compensates rounding, which can differ
-    # from the plain left-to-right additions this conversion has always used.
-    total = itertools.repeat(0.0, len(values) // channels)
-    for channel in range(channels):
-        total = map(operator.add, total, values[channel::channels])
-    return array.array("d", map(operator.truediv, total, itertools.repeat(float(channels))))
+        mono = array.array("d", values)
+    else:
+        # Not sum(): since Python 3.12 it compensates rounding, which can differ
+        # from the plain left-to-right additions this conversion has always used.
+        total = itertools.repeat(0.0, len(values) // channels)
+        for channel in range(channels):
+            total = map(operator.add, total, values[channel::channels])
+        mono = array.array("d", map(operator.truediv, total, itertools.repeat(float(channels))))
+    # A damaged sample is silence, as in the mixdown. The recognizer refuses a
+    # chunk that holds one, and the raw track would fail again on every retry.
+    if not math.isfinite(sum(mono)):
+        mono = array.array("d", (value if math.isfinite(value) else 0.0 for value in mono))
+    return mono
 
 
 class _PauseFinder:
@@ -171,13 +177,17 @@ class MeetingTranscriber:
                 # microphone/system segments. Preserve the old revision, but
                 # start this revision clean when the source kind changes.
                 copy_previous = previous_tracks.issubset(set(source_tracks))
+                two_sided = _two_sided(metadata)
                 completed_ids = set()
                 for segment in previous_segments if copy_previous else ():
                     if isinstance(segment.get("id"), str):
                         segment = dict(segment, revision=revision)
-                        self.store.add_transcript(session_id, revision, segment)
-                        completed_ids.add(segment["id"])
-                        completed.append(segment)
+                        if two_sided:
+                            # Copied once the conversation plan confirms them.
+                            completed.append(segment)
+                        else:
+                            self.store.add_transcript(session_id, revision, segment)
+                            completed_ids.add(segment["id"])
                 self.store.finish_revision(session_id, previous, "superseded",
                                            N_("Retomada em uma nova revisão; os resultados originais foram preservados."))
             except Exception:
@@ -382,10 +392,25 @@ class MeetingTranscriber:
                 # Windows keeps a raw segment locked for as long as it is open.
                 source.close()
 
-        levels = {track: measure_levels(events(track)) for track in ("microphone", "system")}
+        try:
+            levels = {track: measure_levels(events(track)) for track in ("microphone", "system")}
+            plan = plan_conversation(levels["microphone"], levels["system"], self.chunk_seconds)
+        except BaseException:
+            # Stopped before the plan could vouch for the earlier segments:
+            # keep them, so the next resume still starts from that progress.
+            for segment in completed:
+                self.store.add_transcript(session_id, revision, segment)
+            raise
         if not any(values.size for values, _peak in levels.values()):
             return False
-        plan = plan_conversation(levels["microphone"], levels["system"], self.chunk_seconds)
+        planned = {self._segment_id(chunk.track, chunk.start, chunk.end) for chunk in plan}
+        # A revision cut differently (per track before two-sided transcripts, or
+        # under other thresholds) shares no chunk edges with this plan. Copying
+        # it would repeat its text beside the new segments, so it starts over.
+        if not all(segment["id"] in planned for segment in completed):
+            completed = []
+        for segment in completed:
+            self.store.add_transcript(session_id, revision, segment)
         done = {segment["id"] for segment in completed}
         call = [segment for segment in completed if segment.get("track") == "system"]
         readers = {track: _TrackReader(events(track), self.resampler_factory)
@@ -405,7 +430,7 @@ class MeetingTranscriber:
                                           chunk.start, chunk.end, samples, cancel_event)
                 if chunk.track == "system":
                     call.append(segment)
-                else:
+                elif chunk.call_seconds >= MIN_ECHO_OVERLAP_SECONDS:
                     segment["text"] = remove_echo(segment["text"], [
                         other["text"] for other in call
                         if min(chunk.end, other["end"]) - max(chunk.start, other["start"])
