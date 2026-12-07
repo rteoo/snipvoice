@@ -485,6 +485,10 @@ class MeetingGuiLogicTests(unittest.TestCase):
         view.detail_sections.current = "transcript"
         view._cycle_detail_section(-1)
         view.detail_sections.user_select.assert_called_with("files")
+        # Every stop is a section that exists: Chat left the details in 1.4.0.
+        view.detail_sections.current = "summary"
+        view._cycle_detail_section(1)
+        view.detail_sections.user_select.assert_called_with("files")
 
     def test_cancel_rename_restores_saved_title_without_dispatching(self):
         view = MeetingWindow.__new__(MeetingWindow)
@@ -590,6 +594,16 @@ class MeetingGuiLogicTests(unittest.TestCase):
 
         view._render_library_empty_state([{"id": "saved"}])
         view.library_empty_panel.place_forget.assert_called_once()
+
+    def test_final_audio_playback_follows_the_segments_of_either_side(self):
+        view = MeetingWindow.__new__(MeetingWindow)
+        view.transcript = mock.Mock()
+        view.transcript.selection.return_value = ()
+        view.segments = {"call": {"track": "system", "start": 0.0, "end": 4.0},
+                         "reply": {"track": "microphone", "start": 4.0, "end": 7.0}}
+        view._select_playback_segment(5.0, "final")
+        view.transcript.selection_set.assert_called_once_with("reply")
+        view.transcript.see.assert_called_once_with("reply")
 
     def test_transcript_double_click_seeks_without_playing_on_selection(self):
         view = MeetingWindow.__new__(MeetingWindow)
@@ -3685,7 +3699,7 @@ class MeetingWindowSmokeTests(unittest.TestCase):
         view._show_library_detail(True)
         for text in ("", "Saved summary"):
             view._show_summary(text)
-            for section in ("transcript", "summary", "ask", "files"):
+            for section in ("transcript", "summary", "files"):
                 view.detail_sections.select(section)
                 for setup in (False, True):
                     if section == "summary" and bool(view.summary_setup.winfo_manager()) != setup:

@@ -95,6 +95,24 @@ class PlanConversationTests(unittest.TestCase):
         self.assertSpans(spans(chunks, "microphone"), [(1.7, 4.3)])
         self.assertSpans(spans(chunks, "system"), [(0.0, 5.3)])
 
+    def test_a_call_that_never_goes_quiet_is_still_planned(self):
+        # A webinar over a music bed: no quiet tenth to measure a floor from.
+        chunks = spans(plan(QUIET * 600, [0.08, 0.12] * 300), "system")
+        self.assertTrue(all(first[1] == second[0] for first, second in zip(chunks, chunks[1:])))
+        self.assertSpans([(chunks[0][0], chunks[-1][1])], [(0.0, 60.0)])
+
+    def test_speech_over_a_music_bed_is_planned_without_the_music(self):
+        system = [0.03] * 30 + [0.1] * 20 + [0.03] * 50
+        self.assertSpans(spans(plan(QUIET * 100, system), "system"), [(2.7, 5.3)])
+
+    def test_a_microphone_chunk_knows_how_long_it_shared_with_the_call(self):
+        # Talking over the call for two seconds, then answering once it stops.
+        system = [0.3] * 50 + QUIET * 50
+        microphone = QUIET * 20 + [0.2] * 20 + QUIET * 20 + [0.2] * 20 + QUIET * 20
+        over, after = [chunk for chunk in plan(microphone, system) if chunk.track == "microphone"]
+        self.assertAlmostEqual(over.call_seconds, 2.0, delta=0.1)
+        self.assertEqual(after.call_seconds, 0.0)
+
     def test_a_long_turn_is_cut_at_its_quietest_moment(self):
         # 40 s of speech with a soft breath at 25 s.
         system = [0.1] * 250 + [0.01] * 2 + [0.1] * 148 + QUIET * 100

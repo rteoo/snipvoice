@@ -1,3 +1,4 @@
+import math
 import os
 import struct
 import sys
@@ -418,6 +419,61 @@ class ConversationTranscriptionTests(unittest.TestCase):
         self.assertEqual(microphone["text"], "Posso revisar antes?")
         self.assertEqual(microphone["raw_text"],
                          "O relatório fica pronto na quinta-feira. Posso revisar antes?")
+
+    def test_a_reply_that_repeats_the_call_is_kept_when_the_call_was_quiet(self):
+        # Headphones: the call asks, pauses, then says "uhum" during the reply.
+        # The pause is short enough to keep the call in one chunk, so the two
+        # chunks share more than a second without ever sounding at once.
+        self._record("system", [0.1] * 30 + [self.QUIET] * 7 + [0.1] * 3 + [self.QUIET] * 20)
+        self._record("microphone", [self.QUIET] * 30 + [0.1] * 7 + [self.QUIET] * 23)
+        provider = ScriptedProvider(["Podemos marcar sexta-feira às dez? Uhum.", "Sexta-feira às dez, ok."])
+        segments = self._transcribe(provider)
+        self.assertEqual([(item["track"], item["text"]) for item in segments], [
+            ("system", "Podemos marcar sexta-feira às dez? Uhum."),
+            ("microphone", "Sexta-feira às dez, ok."),
+        ])
+
+    def test_a_damaged_sample_is_recognized_as_silence(self):
+        self._record("system", [0.1] * 20 + [self.QUIET] * 10)
+        self._record("microphone", [self.QUIET] * 10 + [float("nan")] + [0.1] * 10 + [self.QUIET] * 9)
+        heard = []
+
+        class Provider(FakeProvider):
+            def transcribe(self, samples, cancel_event=None):
+                heard.extend(samples)
+                return "texto"
+
+        segments = self._transcribe(Provider())
+        self.assertEqual({item["track"] for item in segments}, {"microphone", "system"})
+        self.assertTrue(all(math.isfinite(value) for value in heard))
+
+    def test_resuming_a_revision_cut_differently_starts_over_without_duplicates(self):
+        self._record("system", [0.1] * 30 + [self.QUIET] * 40 + [0.1] * 30)
+        self._record("microphone", [self.QUIET] * 40 + [0.1] * 20 + [self.QUIET] * 40)
+        # An interrupted revision from before two-sided transcripts: whole-track chunks.
+        revision = self.store.begin_revision(self.session, "balanced", "pt-BR")
+        self.store.add_transcript(self.session, revision, {
+            "id": "microphone:0.000000:10.000000", "track": "microphone", "start": 0.0, "end": 10.0,
+            "text": "corte antigo", "revision": revision})
+        resumed = self._transcribe(ScriptedProvider(["um", "dois", "três"]), revision=revision)
+        self.assertEqual([item["text"] for item in resumed], ["um", "dois", "três"])
+
+    def test_cancelling_a_resume_before_it_is_planned_keeps_the_earlier_segments(self):
+        self._record("system", [0.1] * 30 + [self.QUIET] * 40 + [0.1] * 30)
+        self._record("microphone", [self.QUIET] * 40 + [0.1] * 20 + [self.QUIET] * 40)
+        first = self._transcribe(ScriptedProvider(["um", "dois", "três"]))
+        revision = self.store.begin_revision(self.session, "balanced", "pt-BR")
+        self.store.add_transcript(self.session, revision, first[0])
+        cancelled = threading.Event()
+
+        class Provider(FakeProvider):
+            def prepare(self, *args, **kwargs):
+                super().prepare(*args, **kwargs)
+                cancelled.set()
+
+        kept = self._transcribe(Provider(), revision=revision, cancel_event=cancelled)
+        self.assertEqual([item["text"] for item in kept], ["um"])
+        self.assertEqual(self.store.get(self.session)["revisions"][-1]["status"], "cancelled")
 
     def test_resume_recognizes_only_the_missing_chunks_and_keeps_the_order(self):
         self._record("system", [0.1] * 30 + [self.QUIET] * 40 + [0.1] * 30)
