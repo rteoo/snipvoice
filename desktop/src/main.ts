@@ -83,6 +83,7 @@ async function main(): Promise<void> {
 
   let current: Destination = "voice";
   function go(destination: Destination): void {
+    const enteringLibrary = destination === "library" && !library.element.isConnected;
     current = destination;
     for (const item of DESTINATIONS) {
       if (item === destination) navItems[item].setAttribute("aria-current", "page");
@@ -90,6 +91,7 @@ async function main(): Promise<void> {
     }
     replace(main_, pages[destination].element);
     if (destination === "recording") recording.readiness.refresh();
+    if (enteringLibrary) library.show();
     try {
       sessionStorage.setItem(DESTINATION_KEY, destination);
     } catch {
