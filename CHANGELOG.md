@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0-beta.5 - 2026-12-07
+
+- Recording: a recording with both sources is transcribed one side at a time, each from its own track. The microphone is your side and the system audio is the call, so lines keep who said them and stay in spoken order when people talk over each other. Silence on either side is skipped.
+- Through loudspeakers the call also reaches the microphone. It is no longer transcribed twice: the quieter copy is skipped before recognition, and words the microphone repeats from the call while both sound at once are dropped from the text. The recorded audio is unchanged and the unfiltered text is kept in the transcript data. When the echo is as loud as your voice, words you said over the call can still be lost.
+- After the original tracks are removed, re-transcription reads the mixed final audio and no longer separates the sides. A two-sided transcription interrupted on an earlier beta starts over when resumed.
+- Classic manager: Ctrl+Tab in recording details no longer stops at the removed Chat section.
+- Update the manager window's `cookie` dependency to 0.18.3 (GHSA-8wcq-xq25-7fhm). The affected private-cookie code was not part of the package.
+- Windows and macOS packages remain local-only. macOS keeps the classic manager. Two-sided transcription was validated on synthetic calls; a live loudspeaker call, long-running physical capture, sleep/wake and device-disconnect behavior remain validation limits. This prerelease has no Microsoft Store package.
+
 ## 1.4.0-beta.4 - 2026-11-17
 
 - Replace the optional Whisper Large model with Whisper large-v3-turbo Q8. Existing profile selections are preserved; download Turbo before using them again. Old Large weights remain available for manual cleanup.
