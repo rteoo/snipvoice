@@ -2,6 +2,7 @@
 
 import array
 import collections
+import heapq
 import itertools
 import math
 import operator
@@ -11,6 +12,7 @@ import sys
 import threading
 
 from i18n import N_, tr
+from meeting_conversation import ECHO_TEXT_SECONDS, measure_levels, plan_conversation, remove_echo
 from voice_activity import SileroVoiceActivity, VoiceActivityError
 from voice_provider import LocalVoiceProvider
 from voice_resampler import StreamingResampler
@@ -125,6 +127,7 @@ class MeetingTranscriber:
         cancel_event = cancel_event or threading.Event()
         if not self._lock.acquire(blocking=False):
             raise MeetingTranscriptionError(tr("Já existe uma transcrição em andamento."))
+        completed = []
         if revision is None:
             try:
                 revision = self.store.begin_revision(session_id, profile, language)
@@ -169,6 +172,7 @@ class MeetingTranscriber:
                         segment = dict(segment, revision=revision)
                         self.store.add_transcript(session_id, revision, segment)
                         completed_ids.add(segment["id"])
+                        completed.append(segment)
                 self.store.finish_revision(session_id, previous, "superseded",
                                            N_("Retomada em uma nova revisão; os resultados originais foram preservados."))
             except Exception:
@@ -186,8 +190,13 @@ class MeetingTranscriber:
                     allow_download=False,
                 )
                 metadata = self.store.get(session_id, include_events=False)
-                tracks = self._source_tracks(metadata)
                 wrote_audio = False
+                if _two_sided(metadata):
+                    wrote_audio = self._transcribe_conversation(
+                        session_id, profile, language, revision, completed, cancel_event)
+                    tracks = ()
+                else:
+                    tracks = self._source_tracks(metadata)
                 for track in tracks:
                     if cancel_event.is_set():
                         raise _Cancelled
@@ -225,6 +234,8 @@ class MeetingTranscriber:
                 self._lock.release()
 
     def _source_tracks(self, metadata):
+        if _two_sided(metadata):
+            return ("microphone", "system")
         final = metadata.get("final_audio") if isinstance(metadata, dict) else None
         path = final.get("path") if isinstance(final, dict) else None
         if isinstance(path, str) and path and os.path.isfile(path):
@@ -347,7 +358,69 @@ class MeetingTranscriber:
         flush()
         return wrote_audio
 
+    def _transcribe_conversation(self, session_id, profile, language, revision, completed, cancel_event):
+        """Transcribe each side from its own track, as one conversation.
+
+        Segments reach the revision in start order, so its readers see the two
+        sides interleaved. A microphone chunk is recognized only after every
+        call chunk that could have leaked into it, which is what lets its echo
+        be told from the local voice.
+        """
+        def events(track):
+            source = self.store.iter_audio(session_id, track=track)
+            try:
+                for item in source:
+                    if cancel_event.is_set():
+                        raise _Cancelled
+                    yield item
+            finally:
+                # Windows keeps a raw segment locked for as long as it is open.
+                source.close()
+
+        levels = {track: measure_levels(events(track)) for track in ("microphone", "system")}
+        if not any(values.size for values, _peak in levels.values()):
+            return False
+        plan = plan_conversation(levels["microphone"], levels["system"], self.chunk_seconds)
+        done = {segment["id"] for segment in completed}
+        call = [segment for segment in completed if segment.get("track") == "system"]
+        readers = {track: _TrackReader(events(track), self.resampler_factory)
+                   for track in ("microphone", "system")}
+        waiting = sorted(chunk.start for chunk in plan
+                         if self._segment_id(chunk.track, chunk.start, chunk.end) not in done)
+        finished = []
+        order = sorted(plan, key=lambda chunk: chunk.start if chunk.track == "system"
+                       else chunk.end + ECHO_TEXT_SECONDS)
+        try:
+            for index, chunk in enumerate(order):
+                segment_id = self._segment_id(chunk.track, chunk.start, chunk.end)
+                if segment_id in done:
+                    continue
+                samples = readers[chunk.track].read(chunk.start, chunk.end)
+                segment = self._recognize(chunk.track, profile, language, revision, segment_id,
+                                          chunk.start, chunk.end, samples, cancel_event)
+                if chunk.track == "system":
+                    call.append(segment)
+                else:
+                    segment["text"] = remove_echo(segment["text"], [
+                        other["text"] for other in call
+                        if other["start"] < chunk.end + ECHO_TEXT_SECONDS
+                        and chunk.start < other["end"] + ECHO_TEXT_SECONDS])
+                waiting.remove(chunk.start)
+                heapq.heappush(finished, (chunk.start, index, segment))
+                # Nothing still to recognize starts before these, so their order is final.
+                while finished and (not waiting or finished[0][0] <= waiting[0]):
+                    self.store.add_transcript(session_id, revision, heapq.heappop(finished)[2])
+        finally:
+            for reader in readers.values():
+                reader.close()
+        return True
+
     def _write_segment(self, session_id, track, profile, language, revision, segment_id, start, end, samples, cancel_event):
+        self.store.add_transcript(session_id, revision, self._recognize(
+            track, profile, language, revision, segment_id, start, end, samples, cancel_event))
+
+    def _recognize(self, track, profile, language, revision, segment_id, start, end, samples, cancel_event):
+        """Return the transcript segment for one chunk of 16 kHz mono samples."""
         if cancel_event.is_set():
             raise _Cancelled
         # Silent chunks remain represented with an empty result, which lets a
@@ -356,7 +429,7 @@ class MeetingTranscriber:
         # only for injected providers without a detector, preserving their
         # deterministic silent-chunk test contract without dropping quiet speech.
         energy = math.sqrt(sum(value * value for value in samples) / len(samples)) if samples else 0.0
-        if energy < 1e-5 and getattr(self.provider, "speech_gate", None) is None:
+        if not samples or (energy < 1e-5 and getattr(self.provider, "speech_gate", None) is None):
             raw_text = ""
         else:
             try:
@@ -365,27 +438,94 @@ class MeetingTranscriber:
                 if cancel_event.is_set():
                     raise _Cancelled
                 raise
-        text = "" if raw_text is None else str(raw_text).strip()
-        self.store.add_transcript(
-            session_id,
-            revision,
-            {
-                "id": segment_id,
-                "track": track,
-                "start": start,
-                "end": end,
-                "text": text,
-                "raw_text": "" if raw_text is None else str(raw_text),
-                "timing_precision": "chunk",
-                "profile": profile,
-                "language": language,
-                "revision": revision,
-            },
-        )
+        return {
+            "id": segment_id,
+            "track": track,
+            "start": start,
+            "end": end,
+            "text": "" if raw_text is None else str(raw_text).strip(),
+            "raw_text": "" if raw_text is None else str(raw_text),
+            "timing_precision": "chunk",
+            "profile": profile,
+            "language": language,
+            "revision": revision,
+        }
 
     @staticmethod
     def _segment_id(track, start, end):
         return "%s:%0.6f:%0.6f" % (track, start, end)
+
+
+def _two_sided(metadata):
+    """Whether both raw tracks hold audio, so each side can be transcribed on its own."""
+    tracks = metadata.get("tracks") if isinstance(metadata, dict) else None
+    if not isinstance(tracks, dict):
+        return False
+
+    def recorded(track):
+        segments = track.get("segments") if isinstance(track, dict) else None
+        if not isinstance(segments, list):
+            return False
+        # The same flags the store refuses to read through.
+        if any(item.get("available") is False or item.get("raw_removed") is True
+               or item.get("purged") is True or item.get("purged_at") is not None
+               for item in (track, *segments) if isinstance(item, dict)):
+            return False
+        return track.get("state") != "purged" and any(
+            isinstance(item, dict) and item.get("bytes") for item in segments)
+
+    return recorded(tracks.get("microphone")) and recorded(tracks.get("system"))
+
+
+class _TrackReader:
+    """Forward-only 16 kHz mono reads of one raw track, a chunk at a time."""
+
+    def __init__(self, events, resampler_factory):
+        self._events = events
+        self._resampler_factory = resampler_factory
+        self._block = None
+
+    def _next(self):
+        if self._block is None:
+            item = next(self._events, None)
+            if item is not None:
+                event, payload = item
+                self._block = (float(event["timestamp"]), event["rate"],
+                               _pcm_to_mono(payload, event["channels"]))
+        return self._block
+
+    def close(self):
+        self._events.close()
+
+    def read(self, start, end):
+        samples = []
+        resampler = rate = None
+        position = start
+        while True:
+            block = self._next()
+            if block is None or block[0] >= end:
+                break
+            block_start, block_rate, values = block
+            block_end = block_start + len(values) / block_rate
+            first = max(0, round((start - block_start) * block_rate))
+            last = min(len(values), round((end - block_start) * block_rate))
+            if last > first:
+                piece_start = block_start + first / block_rate
+                if resampler is None or block_rate != rate or piece_start > position + 0.05:
+                    if resampler is not None:
+                        samples.extend(resampler.finish())
+                    # A pause or a reopened device keeps its length, so the
+                    # words on either side of it do not run together.
+                    samples.extend(itertools.repeat(0.0, int(max(0.0, piece_start - position) * TARGET_RATE)))
+                    resampler, rate = self._resampler_factory(block_rate, TARGET_RATE), block_rate
+                samples.extend(resampler.push(values[first:last]))
+                position = block_start + last / block_rate
+            if block_end > end:
+                break
+            self._block = None
+        if resampler is not None:
+            samples.extend(resampler.finish())
+        return samples
 
 
 class _Cancelled(Exception):

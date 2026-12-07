@@ -198,8 +198,19 @@ in the meeting application. Reopening the main window hides the recording overla
 | Files | Timestamp-aligned final MP3 recordings, bounded WAV/MP3/AAC/M4A/FLAC/OGG/Opus import, and text exports |
 
 Selecting an output captures the mix already routed to that device; SnipVoice
-does not move another application's audio. Acoustic echo cancellation and
-diarization are not included.
+does not move another application's audio.
+
+A recording with both sources is transcribed one side at a time, each from its
+own track, and the lines are saved in the order they were spoken: the
+microphone is your side and the system audio is the call. Silence on either
+side is skipped. Through loudspeakers the call also reaches the microphone;
+those stretches are left out when the call is clearly the louder of the two,
+and a microphone sentence that repeats what the call said at that moment is
+dropped from the transcript (the recognizer's original text stays in the
+revision as `raw_text`). This is a transcript filter, not acoustic echo
+cancellation: the recorded audio is unchanged. Voices that share one side are
+not told apart. Once the original tracks are removed, transcribing again reads
+the mixed final audio and no longer separates the sides.
 
 ### Meeting memory: local data model and status
 
