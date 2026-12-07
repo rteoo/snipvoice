@@ -316,5 +316,145 @@ class MeetingTranscriptionTests(unittest.TestCase):
         self.assertLessEqual(max(map(len, provider.calls)), 1600)
 
 
+class ScriptedProvider(FakeProvider):
+    """Answers each chunk with the next scripted text, in recognition order.
+
+    A microphone chunk is recognized after every call chunk that starts before
+    it ends, so the two sides are not always asked in spoken order.
+    """
+
+    def __init__(self, texts):
+        super().__init__()
+        self.texts = list(texts)
+
+    def transcribe(self, samples, cancel_event=None):
+        self.calls.append(len(samples))
+        return self.texts.pop(0)
+
+
+class ConversationTranscriptionTests(unittest.TestCase):
+    """A recording with both sources is transcribed side by side."""
+
+    QUIET = 0.0005
+
+    def setUp(self):
+        directory = Path(__file__).parent / "tmp"
+        directory.mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=directory)
+        self.store = MeetingStore(self.temp.name)
+        self.session = self.store.begin({"meeting_sources": "both"})
+        self.sequence = 0
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _record(self, track, levels, rate=16000):
+        """One 0.1 s block per level; both tracks share the meeting clock."""
+        frames = rate // 10
+        for index, value in enumerate(levels):
+            event = {"type": "audio", "generation": 1, "track": track, "rate": rate, "channels": 1,
+                     "frames": frames, "timestamp": index * 0.1, "sequence": self.sequence}
+            self.sequence += 1
+            self.store.append_audio(self.session, event, struct.pack("<f", value) * frames)
+
+    def _transcribe(self, provider, **kwargs):
+        revision = MeetingTranscriber(self.store, provider).transcribe(
+            self.session, "balanced", "pt-BR", **kwargs)
+        return list(self.store.get_transcript(self.session, revision))
+
+    def test_each_side_keeps_its_track_and_lines_follow_the_conversation(self):
+        self._record("system", [0.1] * 30 + [self.QUIET] * 40 + [0.1] * 30)
+        self._record("microphone", [self.QUIET] * 40 + [0.1] * 20 + [self.QUIET] * 40)
+        provider = ScriptedProvider(["Bom dia, tudo certo?", "Tudo certo por aqui.", "Então vamos começar."])
+        segments = self._transcribe(provider)
+        self.assertEqual([(item["track"], item["text"]) for item in segments], [
+            ("system", "Bom dia, tudo certo?"),
+            ("microphone", "Tudo certo por aqui."),
+            ("system", "Então vamos começar."),
+        ])
+        self.assertEqual([item["start"] for item in segments], sorted(item["start"] for item in segments))
+        # Silence on either side never reaches the recognizer: 3.3 + 2.6 + 3.3 s of 10 s per track.
+        self.assertEqual(len(provider.calls), 3)
+        self.assertLess(sum(provider.calls), 9.4 * 16000)
+        self.assertEqual(self.store.get(self.session)["revisions"][0]["status"], "completed")
+
+    def test_two_sided_recording_ignores_the_mixed_final_audio(self):
+        self._record("system", [0.1] * 20 + [self.QUIET] * 10)
+        self._record("microphone", [self.QUIET] * 30)
+        final = Path(self.temp.name) / "final.mp3"
+        final.write_bytes(b"synthetic")
+        self.store.save_final_audio(self.session, final)
+
+        def decode(*_args):
+            raise AssertionError("the mix was decoded although both sides are available")
+
+        revision = MeetingTranscriber(
+            self.store, ScriptedProvider(["Só a chamada falou."]), final_audio_decoder=decode,
+        ).transcribe(self.session, "balanced", "pt-BR")
+        segments = list(self.store.get_transcript(self.session, revision))
+        self.assertEqual([item["track"] for item in segments], ["system"])
+
+    def test_the_call_heard_through_speakers_is_not_transcribed_twice(self):
+        # The call leaks into the microphone at a third of the local voice.
+        self._record("system", [0.2] * 50 + [self.QUIET] * 50)
+        self._record("microphone", [0.03] * 50 + [self.QUIET] * 10 + [0.1] * 30 + [self.QUIET] * 10)
+        provider = ScriptedProvider(["A proposta chega amanhã cedo.", "Combinado, eu aviso o time."])
+        segments = self._transcribe(provider)
+        self.assertEqual([(item["track"], item["text"]) for item in segments], [
+            ("system", "A proposta chega amanhã cedo."),
+            ("microphone", "Combinado, eu aviso o time."),
+        ])
+
+    def test_echo_loud_enough_to_be_recognized_is_dropped_from_the_text(self):
+        # A loud speaker next to the microphone: the level check cannot tell.
+        self._record("system", [0.1] * 40 + [self.QUIET] * 20)
+        self._record("microphone", [0.1] * 40 + [self.QUIET] * 20)
+        provider = ScriptedProvider([
+            "O relatório fica pronto na quinta feira.",
+            "O relatório fica pronto na quinta-feira. Posso revisar antes?",
+        ])
+        segments = self._transcribe(provider)
+        microphone = next(item for item in segments if item["track"] == "microphone")
+        self.assertEqual(microphone["text"], "Posso revisar antes?")
+        self.assertEqual(microphone["raw_text"],
+                         "O relatório fica pronto na quinta-feira. Posso revisar antes?")
+
+    def test_resume_recognizes_only_the_missing_chunks_and_keeps_the_order(self):
+        self._record("system", [0.1] * 30 + [self.QUIET] * 40 + [0.1] * 30)
+        self._record("microphone", [self.QUIET] * 40 + [0.1] * 20 + [self.QUIET] * 40)
+        first = self._transcribe(ScriptedProvider(["um", "dois", "três"]))
+        revision = self.store.begin_revision(self.session, "balanced", "pt-BR")
+        self.store.add_transcript(self.session, revision, first[0])
+        provider = ScriptedProvider(["dois de novo", "três de novo"])
+        resumed = self._transcribe(provider, revision=revision)
+        self.assertEqual([item["text"] for item in resumed], ["um", "dois de novo", "três de novo"])
+        self.assertEqual([item["id"] for item in resumed], [item["id"] for item in first])
+        self.assertEqual(len(provider.calls), 2)
+
+    def test_cancelling_mid_conversation_releases_the_raw_tracks(self):
+        self._record("system", [0.1] * 30 + [self.QUIET] * 30)
+        self._record("microphone", [self.QUIET] * 30 + [0.1] * 20 + [self.QUIET] * 10)
+        cancelled = threading.Event()
+        provider = FakeProvider()
+
+        def cancel_after_first(_samples, cancel_event=None):
+            cancelled.set()
+            return "primeiro trecho"
+
+        provider.transcribe = cancel_after_first
+        MeetingTranscriber(self.store, provider).transcribe(self.session, "balanced", "pt-BR", cancelled)
+        self.assertEqual(self.store.get(self.session)["revisions"][0]["status"], "cancelled")
+        self.assertEqual(provider.unloaded, 1)
+        # Windows refuses to delete a file that is still open.
+        for path in Path(self.temp.name, self.session).rglob("*.pcm"):
+            path.unlink()
+
+    def test_a_single_source_recording_keeps_the_existing_path(self):
+        self._record("microphone", [0.1] * 20)
+        segments = self._transcribe(FakeProvider())
+        self.assertEqual([(item["track"], item["start"]) for item in segments], [("microphone", 0.0)])
+        self.assertEqual(round(segments[0]["end"], 6), 2.0)
+
+
 if __name__ == "__main__":
     unittest.main()
