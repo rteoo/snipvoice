@@ -47,9 +47,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SNIPVOICE_VERSION: "1.4.0"
-  SNIPVOICE_CHANNEL: "beta"
-  SNIPVOICE_RELEASE_LABEL: "1.4.0-beta.5"
+  SNIPVOICE_VERSION: "1.5.0"
+  SNIPVOICE_CHANNEL: "stable"
+  SNIPVOICE_RELEASE_LABEL: "1.5.0"
 
 jobs:
   windows:

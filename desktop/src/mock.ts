@@ -1,6 +1,7 @@
 // A synthetic engine for `npm run dev` in a plain browser. It answers the same
 // methods as source/manager_bridge.py with made-up data and stores nothing.
 import type { Transport } from "./bridge";
+import packageInfo from "../package.json" with { type: "json" };
 import type { RemoteSummaryProvider, SessionState, SourceChoices, SourceTestResult, SummaryProviderSettings } from "./types";
 
 type Params = Record<string, unknown>;
@@ -128,8 +129,8 @@ export class MockTransport implements Transport {
       case "app.hello":
         return {
           protocol: 1,
-          displayName: "SnipVoice v1.3.0 (preview)",
-          version: "1.3.0",
+          displayName: `SnipVoice v${packageInfo.version} (preview)`,
+          version: packageInfo.version,
           language: "pt-BR",
           languages: { "pt-BR": "Português (Brasil)", "en-US": "English (US)" },
           catalog: {},

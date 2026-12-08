@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/rteoo/snipvoice/actions/workflows/ci.yml"><img src="https://github.com/rteoo/snipvoice/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <a href="https://github.com/rteoo/snipvoice/releases/tag/v1.3.0"><img src="https://img.shields.io/badge/stable-v1.3.0-blue.svg" alt="Stable v1.3.0"></a>
+  <a href="https://github.com/rteoo/snipvoice/releases/latest"><img src="https://img.shields.io/github/v/release/rteoo/snipvoice?label=stable" alt="Latest stable release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
 </p>
 
@@ -46,7 +46,7 @@ recordings, shortcuts, process identity, and installers.
 ## Quick start
 
 Download the package for your platform from the
-[stable v1.3.0 release](https://github.com/rteoo/snipvoice/releases/tag/v1.3.0).
+[latest stable release](https://github.com/rteoo/snipvoice/releases/latest).
 To run from source with Python installed:
 
 ```powershell
@@ -76,21 +76,16 @@ retain their dictation preference.
 
 ### Releases and installers
 
-The current stable release is
-[`v1.3.0`](https://github.com/rteoo/snipvoice/releases/tag/v1.3.0):
+Download the [latest published stable release](https://github.com/rteoo/snipvoice/releases/latest).
 
 | Platform | Package |
 | --- | --- |
 | Windows x64 | Per-user installer and portable ZIP |
 | macOS 14.4+ ARM64 | Ad-hoc-signed `.app` bundle in a ZIP |
 
-The [`v1.4.0-beta.5`](https://github.com/rteoo/snipvoice/releases/tag/v1.4.0-beta.5)
-prerelease transcribes each side of a recording with both sources from its own
-track, so lines keep who said them and the call heard through loudspeakers is
-not transcribed twice. It includes Whisper Large Turbo and deleted recording
-cleanup from beta 4, and the refreshed Windows manager from beta 3. Set
-`SNIPVOICE_MANAGER=tk` to return to the classic window; macOS keeps it in this
-beta. See the [changelog](CHANGELOG.md#140-beta5---2026-12-07).
+See the [changelog](CHANGELOG.md) for v1.5.0 changes, including separate-track
+transcription and optional API summaries. Set `SNIPVOICE_MANAGER=tk` to use
+the classic manager on Windows. macOS uses the classic manager by default.
 
 Releases before 1.0.0 were renumbered into the 0.x series when SnipVoice
 reached its first stable release: 3.0.0–3.3.2 are now 0.3.0–0.6.2, 1.0.0 and
