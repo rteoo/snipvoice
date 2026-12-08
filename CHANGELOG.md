@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0 - Release candidate
+
+- Windows has a redesigned manager for dictation, recording, and the Library. It respects saved audio sources from the first recording, reports silent or unavailable inputs, and keeps the recording indicator visible when minimized.
+- Two-source recordings transcribe the microphone and system tracks separately. The Library supports text search, playback, and transcription retry from saved audio. Failed processing preserves the recording for recovery.
+- Local transcription and summaries prepare their models on first use. Recording settings also offer OpenAI, Anthropic, Google AI Studio (Gemini), and OpenRouter for summaries. Selecting an API provider sends transcript excerpts and report instructions to it and can incur charges. Local remains the default.
+- API keys are entered in a masked field and stored in Windows Credential Manager or macOS Keychain. Audio capture, transcription, dictation, and meeting chat stay local.
+- Dictation identifies unavailable shortcuts, and the settings editors protect unsaved drafts and existing corrections after a failed load. The classic manager remains available on Windows and is the default on macOS.
+
 ## 1.4.0-beta.5 - 2026-12-07
 
 - Recording: a recording with both sources is transcribed one side at a time, each from its own track. The microphone is your side and the system audio is the call, so lines keep who said them and stay in spoken order when people talk over each other. Silence on either side is skipped.

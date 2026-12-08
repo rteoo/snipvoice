@@ -482,25 +482,22 @@ class PackagingExcludeTests(unittest.TestCase):
         source_version = re.search(r'^APP_VERSION = "([^"]+)"$', texts["source"], re.M)
         installer_version = re.search(r'^#define MyAppVersion "([^"]+)"$', texts["installer"], re.M)
         workflow_version = re.search(r'^  SNIPVOICE_VERSION: "([^"]+)"$', texts["workflow"], re.M)
-        self.assertEqual(source_version.group(1), "1.4.0")
-        self.assertEqual(installer_version.group(1), "1.4.0")
-        self.assertEqual(workflow_version.group(1), "1.4.0")
-        self.assertIn('Version: 1.4.0\nChannel: beta', texts["source"])
-        self.assertIn('RELEASE_CHANNEL = "beta"', texts["source"])
-        self.assertIn('BETA_NUMBER = 5', texts["source"])
-        self.assertIn('#define MyAppChannel "beta"', texts["installer"])
-        self.assertIn('SNIPVOICE_CHANNEL: "beta"', texts["workflow"])
-        self.assertIn('SNIPVOICE_RELEASE_LABEL: "1.4.0-beta.5"', texts["workflow"])
-        self.assertIn('#define MyAppDisplayVersion MyAppVersion + " beta 5"',
-                      texts["installer"])
-        self.assertIn('#define MyInstallerVersion MyAppVersion + "-beta.5"',
-                      texts["installer"])
+        version = "1.5.0"
+        for declared in (source_version, installer_version, workflow_version):
+            self.assertEqual(declared.group(1), version)
+        self.assertIn(f'Version: {version}\nChannel: stable', texts["source"])
+        self.assertIn('RELEASE_CHANNEL = "stable"', texts["source"])
+        self.assertIn('#define MyAppChannel "stable"', texts["installer"])
+        self.assertIn('SNIPVOICE_CHANNEL: "stable"', texts["workflow"])
+        self.assertIn(f'SNIPVOICE_RELEASE_LABEL: "{version}"', texts["workflow"])
+        self.assertIn('#else\n  #define MyAppDisplayVersion MyAppVersion\n'
+                      '  #define MyInstallerVersion MyAppVersion\n#endif', texts["installer"])
         # The manager window carries the same version in its file properties.
         for parts in (("desktop", "package.json"), ("desktop", "src-tauri", "tauri.conf.json")):
             with open(os.path.join(ROOT, *parts), encoding="utf-8") as handle:
-                self.assertIn('"version": "1.4.0"', handle.read(), parts)
+                self.assertIn(f'"version": "{version}"', handle.read(), parts)
         with open(os.path.join(ROOT, "desktop", "src-tauri", "Cargo.toml"), encoding="utf-8") as handle:
-            self.assertIn('version = "1.4.0"', handle.read())
+            self.assertIn(f'version = "{version}"', handle.read())
         self.assertIn('installer/Output/SnipvoiceSetup-${{ env.SNIPVOICE_RELEASE_LABEL }}.exe',
                       texts["workflow"])
         self.assertIn("env.SNIPVOICE_CHANNEL == 'stable'", texts["workflow"])
