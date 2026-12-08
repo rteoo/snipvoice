@@ -1,6 +1,6 @@
 # Snipvoice interface
 
-## Manager adoption — Teô 3.0.1
+## Manager adoption — Teô 3.2.2
 
 Recording details offer Transcription, Summary and Files in both managers.
 Dictation configuration lives in Settings → Dictation: model, language,
@@ -28,13 +28,18 @@ one import request at a time and restores its button after success, cancellation
 or failure. Silent audio remains a successful import; automatic summaries are
 skipped when transcription produces no text.
 
-The Tauri manager adopts the current neutral web direction from
-[Teô DS v3.0.1](https://github.com/rteoo/design-system-teo/tree/v3.0.1).
-Owned copies of foundations.css and theme.css live under
-desktop/src/styles/teo; tokens.css adapts semantic roles to existing controls.
-Orange identifies actions; blue identifies navigation, selection and focus.
-Hover is neutral, tables are banded, and controls have 44px minimum targets.
-Dark, Light and System retain the existing engine-backed preference behavior.
+The Tauri manager adopts the neutral Maia palette from
+[Teô DS v3.2.2](https://github.com/rteoo/design-system-teo/tree/v3.2.2).
+The versioned CSS snapshots live in `desktop/src/styles/teo`. The adapter
+maps amber to primary actions, current navigation, selection and the primary
+audio series. Hover and keyboard focus use the system's neutral roles. Cards
+and controls follow Maia radii, tables are banded, and buttons reserve at least
+44px. Dark, Light and System use the existing engine-backed preference.
+
+The workspace uses the desktop rail, the icon rail below 860px, and four
+labeled bottom destinations at 600px and below. The Tauri window allows
+320 logical pixels. The Library panes stack in narrow windows and keep their
+own scrolling regions. Wide data tables scroll within their cards.
 
 Stack decision: retain Tauri 2 + Vite + TypeScript and the local Python engine.
 Local audio capture, inference, hotkeys and recoverable recordings require local
@@ -43,13 +48,27 @@ The default-stack React/Tailwind/shadcn migration is deferred: it requires an
 explicit dependency migration and behavior parity verification. Existing DOM
 controls consume the new semantic CSS without introducing runtime dependencies.
 
-Deviations: font families resolve locally (Onest, Familjen Grotesk, Fragment
-Mono) with system fallbacks; no external font requests are made. Font binaries
-are not bundled. Product icons remain Snipvoice's own. The Python/Tk fallback
-and HUD retain the native 2.7.1 family described below; the new web direction
-does not supersede that family. Existing native verification below is historical
-and does not certify this manager refresh. Packaged Windows/macOS, keyboard,
-screen reader, zoom and visual acceptance remain required before release.
+The manager bundles Inter Latin and Latin Extended, Geist Semibold, and Geist
+Mono Regular under their OFL notices. OS fonts cover other transcript scripts.
+It retains its existing pictograms on the 20px grid with the current stroke
+weight. As in SnipType, the Tk manager and HUD retain the Windows native family
+described below and macOS keeps its Aqua controls. Measurements in the
+historical sections below apply to their recorded builds.
+
+### Product identity
+
+The app mark follows Teô's ink, paper and amber product-icon rules. An outline
+microphone and one amber recording dot identify SnipVoice. The small drawing
+thickens the microphone through 32px, following the approach in SnipType and
+SnipScreen. Windows ICO frames fill their slots, and the ICNS tile is inset on
+the macOS grid. The manager, tray, installer and Store assets share this mark.
+
+`assets/product-icons.json` is the drawing source. Render it with the Teô
+checkout's `scripts/product_icon.py` and `--png`. Copy the full SVG to
+`assets/icon.svg`, `source/snipvoice-icon.svg` and
+`desktop/public/snipvoice-icon.svg`, and the small SVG to
+`source/snipvoice-icon-small.svg`. Pass the renderer's output directory to
+`python packaging/build_product_icons.py` to refresh the PNG, ICO and ICNS files.
 
 ## Native fallback adoption and historical verification
 
@@ -672,14 +691,9 @@ verified platform behavior; they do not certify a packaged build.
   Calculated button padding preserves its 32px target; it is not a new gap token.
 - Model IDs wrap at separators before splitting long components; hover/focus
   still discloses the exact identifier.
-- The app icon is Ink & Copper and matte: a navy tile (`#263C56` to `#152235`)
-  with a `#8CA8CF` rim that keeps its edge on dark taskbars, navy-300 waveform
-  bars, a flat `#F2EFE9` microphone and one copper recording dot, with no sheen
-  or glow. `snipvoice-icon-small.svg` drops the waveform and thickens the
-  strokes for 16-24 px slots. The PNG and ICNS keep the 1024 canvas margin
-  (the small mark at 16/32 px); the ICO is full-bleed with 16, 20, 24 (small
-  mark), 32, 40, 48, 64 and 256 px frames, so 125% and 150% scaling get a
-  drawn frame instead of a resampled one.
+- The tray, native window and application packages use the product mark
+  described above. The ICO includes 16, 20, 24, 32, 40, 48, 64, 128 and 256 px
+  frames. The 20px and 24px frames cover 125% and 150% Windows scaling.
 - `Chat` and `Markdown…` pass through translation, and **Histórico de voz** uses
   sentence case. There is no capitalized `Bytes` UI callsite to replace; existing
   lower-case byte inventory labels already use translation.

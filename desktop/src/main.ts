@@ -67,6 +67,7 @@ async function main(): Promise<void> {
       { class: destination === "settings" ? "nav-item settings" : "nav-item", attrs: { type: "button", "aria-label": labels[destination], title: labels[destination] }, on: { click: () => go(destination) } },
       icon(icons[destination]),
       h("span", { class: "nav-label", text: labels[destination] }),
+      destination === "settings" ? h("span", { class: "nav-compact-label", text: tr("Ajustes") }) : null,
       navStates[destination],
     );
   }

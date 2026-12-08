@@ -1086,7 +1086,8 @@ class Snipvoice:
         pixels = max(16, round(size * window.winfo_fpixels("1i") / 96))
         try:
             with Image.open(os.path.join(get_runtime_resource_dir(), "snipvoice.ico")) as icon:
-                icon.size = max(icon.info.get("sizes") or {icon.size})
+                icon.size = min(icon.info.get("sizes") or {icon.size},
+                                key=lambda size: (abs(size[0] - pixels), -size[0]))
                 image = icon.convert("RGBA").resize((pixels, pixels), Image.LANCZOS)
             buffer = io.BytesIO()
             image.save(buffer, format="PNG")
@@ -1309,6 +1310,8 @@ class Snipvoice:
             pystray.MenuItem(lambda _item: tr("Sair"), self.quit_app),
         )
         with Image.open(os.path.join(get_runtime_resource_dir(), "snipvoice.ico")) as image:
+            if platform_support.IS_WINDOWS and (32, 32) in image.info.get("sizes", ()):
+                image.size = (32, 32)
             tray_image = image.copy()
         self.icon = pystray.Icon("snipvoice", tray_image, APP_DISPLAY_NAME, menu,
                                  **platform_support.tray_icon_options())

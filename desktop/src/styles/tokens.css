@@ -1,20 +1,21 @@
-/* Teô DS 3.0.1; local versioned sources, with an adapter for existing controls.
-   Python/Tk retains the native family. Fonts resolve locally with OS fallbacks. */
+/* Teô DS 3.2.2 with an adapter for the existing Tauri controls. */
+@import "./teo/fonts.css";
 @import "./teo/foundations.css";
 @import "./teo/theme.css";
 
 :root {
   --native-font: var(--font-body);
-  --native-font-display: var(--font-body);
+  --native-font-display: var(--font-display);
   --native-font-mono: var(--font-code);
-  --native-type-caption: 12px;
-  --native-type-body: 14px;
-  --native-type-heading: 15px;
-  --native-type-title: 18px;
+  --native-type-caption: 0.75rem;
+  --native-type-body: 0.875rem;
+  --native-type-heading: 1rem;
+  --native-type-title: 1.25rem;
   --native-control-height: 44px;
   --native-row-height: 44px;
-  --native-control-radius: var(--radius-md);
-  --native-panel-radius: var(--radius-lg);
+  --native-control-radius: var(--radius-lg);
+  --native-action-radius: var(--radius-4xl);
+  --native-panel-radius: var(--radius-xl);
   --native-icon-grid: 20px;
   --native-space-1: 4px;
   --native-space-2: 8px;

@@ -311,7 +311,7 @@ export class RecordingPage {
       if (view.export.percent === null) this.exportProgress.removeAttribute("value");
       else this.exportProgress.value = view.export.percent;
     }
-    replace(this.meters, ...TRACKS.map((track) => this.meter(view.tracks[track])));
+    replace(this.meters, ...TRACKS.map((track) => this.meter(track, view.tracks[track])));
     this.waveform.hidden = !(view.capturing || view.previewing);
     if (!this.waveform.hidden) this.drawWaveform(view);
     this.onChange();
@@ -343,12 +343,12 @@ export class RecordingPage {
     this.blocked.hidden = !reason;
   }
 
-  private meter(track: TrackView): HTMLElement {
+  private meter(source: Track, track: TrackView): HTMLElement {
     const fill = h("div", { class: "meter-fill" });
     fill.style.width = `${Math.round(track.level * 100)}%`;
     return h(
       "div",
-      { class: "meter" },
+      { class: "meter", attrs: { "data-source": source } },
       h("div", { class: "btn-row meter-head" }, h("span", { text: track.label }), h("span", { class: "caption", text: track.reading })),
       h("div", { class: "meter-track", attrs: { role: "meter", "aria-label": track.label, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(track.level * 100) } }, fill),
       track.health ? h("small", { class: `caption ${toneText(track.tone)}`, text: track.health }) : null,

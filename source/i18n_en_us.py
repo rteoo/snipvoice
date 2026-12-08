@@ -379,6 +379,7 @@ EN_US = {
     'Gravação': 'Recording',
     'Biblioteca': 'Library',
     'Configurações': 'Settings',
+    'Ajustes': 'Settings',
     'Geral': 'General',
     'Privacidade': 'Privacy',
     'Modelos': 'Models',
