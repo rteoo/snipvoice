@@ -10,6 +10,7 @@ import sys
 import threading
 import types
 import unittest
+from unittest.mock import patch
 
 SOURCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, SOURCE_DIR)
@@ -150,7 +151,8 @@ class FakeLibrary:
         return True
 
 
-def make_actions(library=None, *, ready=True, installed=True, path="", language="pt-BR"):
+def make_actions(library=None, *, ready=True, installed=True, path="", language="pt-BR",
+                 provider="local", api_model=""):
     library = library or FakeLibrary()
     dialogs = []
 
@@ -160,7 +162,8 @@ def make_actions(library=None, *, ready=True, installed=True, path="", language=
 
     actions = LibraryActions(
         meetings=library,
-        meeting_settings=lambda: types.SimpleNamespace(profile="balanced", summary_model="qwen", language=language),
+        meeting_settings=lambda: types.SimpleNamespace(profile="balanced", summary_model="qwen", language=language,
+                                                       summary_provider=provider, summary_api_model=api_model),
         summary_model_installed=lambda model: installed,
         choose_path=choose_path,
         startup_status=lambda: (ready, "" if ready else "A recuperação local exige reconciliação manual."),
@@ -203,6 +206,16 @@ class SummaryTests(unittest.TestCase):
         self.assertFalse(view["canSaveAnswers"])
         self.assertFalse(view["modelReady"])
         self.assertIn("gerado localmente", view["hint"])
+
+    def test_remote_summary_readiness_does_not_enable_local_chat(self):
+        actions, _library, _dialogs = make_actions(installed=False, provider="gemini", api_model="models/test")
+        with patch("manager_library.has_key", return_value=True) as has_key:
+            view = actions.summary({"id": "s1"})
+        has_key.assert_called_once_with("gemini")
+        self.assertTrue(view["summaryReady"])
+        self.assertEqual(view["summaryProvider"], "gemini")
+        self.assertFalse(view["modelReady"])
+        self.assertIn("envia o texto da transcrição", view["hint"])
 
     def test_generation_is_refused_before_the_engine_runs(self):
         cases = [

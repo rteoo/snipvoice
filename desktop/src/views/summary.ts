@@ -5,6 +5,7 @@ import { tr } from "../i18n";
 import type { Confirmable, SummaryProfile, SummaryView } from "../types";
 import { confirmDialog, copyText, type MessageSlot } from "../ui";
 import { VersionsPanel } from "./versions";
+import { SUMMARY_PROVIDERS } from "./settings-summary-provider";
 
 const MAX_FOCUS = 600;
 export const CANCELLED = -32001;
@@ -38,6 +39,7 @@ export class SummaryPanel {
     private readonly messages: MessageSlot,
     enginePid: number,
     private readonly openTranscript: () => void,
+    private readonly openProviderSettings: () => void,
   ) {
     this.versions = new VersionsPanel(bridge, messages, enginePid);
   }
@@ -79,6 +81,9 @@ export class SummaryPanel {
     }
     const busy = this.pending !== null;
     const here = this.pending === this.sessionId;
+    const provider = view.summaryProvider;
+    const remote = provider && provider !== "local" ? SUMMARY_PROVIDERS[provider] : "";
+    const remoteNeedsSetup = Boolean(remote && view.summaryReady === false);
     const copy = button(tr("Copiar resumo"), () => void this.copy(), view.text ? "primary" : "neutral");
     copy.disabled = !view.text;
 
@@ -112,7 +117,7 @@ export class SummaryPanel {
     focus.value = this.focusText;
     focus.addEventListener("input", () => (this.focusText = focus.value));
     const generate = button(here ? tr("Gerando…") : view.text ? tr("Gerar outra versão") : tr("Gerar resumo"), () => void this.generate(), view.text ? "neutral" : "primary");
-    generate.disabled = busy || this.transcriptReady !== true || !view.profiles.length;
+    generate.disabled = busy || remoteNeedsSetup || this.transcriptReady !== true || !view.profiles.length;
     const cancel = here ? button(tr("Cancelar"), () => void this.cancel(), "quiet") : null;
 
     // A running generation keeps its Cancel in view; otherwise the panel stays as the person left it.
@@ -122,12 +127,19 @@ export class SummaryPanel {
       { class: "card stack-sm", attrs: !view.text || here || this.setupOpen ? { open: "" } : {} },
       toggle,
       h("p", { class: "caption", text: tr("Escolha um formato. Cada resumo é salvo como uma nova versão nesta gravação.") }),
+      remote
+        ? h("p", { class: "caption", text: tr("Gerar um resumo envia o texto da transcrição para {provider} e pode gerar cobranças.", { provider: remote }) })
+        : null,
       h("label", { class: "field" }, h("span", { text: tr("Formato") }), select),
       description,
       h("p", { class: "caption", text: tr("Formatos personalizados") }),
       formats,
       h("label", { class: "field" }, h("span", { text: tr("Foco adicional (opcional, até 600 caracteres)") }), focus),
-      h("div", { class: "btn-row" }, generate, cancel),
+      remoteNeedsSetup
+        ? h("p", { class: "caption", text: tr("Confira o modelo e a chave de API do provedor nas configurações de gravação.") })
+        : null,
+      h("div", { class: "btn-row" },
+        generate, cancel, remoteNeedsSetup ? button(tr("Configurar provedor"), this.openProviderSettings) : null),
     );
     toggle.addEventListener("click", () => (this.setupOpen = !setup.open));
     replace(
@@ -135,14 +147,14 @@ export class SummaryPanel {
       h(
         "div",
         { class: "detail-commands" },
-        h("p", { class: "caption", text: here ? tr("Gerando {name} localmente… O resumo atual será preservado.", { name: select.selectedOptions[0]?.text ?? "" }) : view.name ? tr("{name} · Versão salva nesta gravação.", { name: view.name }) : view.hint }),
+        h("p", { class: "caption", text: here ? tr("Gerando {name}… O resumo atual será preservado.", { name: select.selectedOptions[0]?.text ?? "" }) : view.name ? tr("{name} · Versão salva nesta gravação.", { name: view.name }) : remote ? "" : view.hint }),
         copy,
       ),
       view.text ? summaryBody(view.text) : null,
       this.transcriptReady === false && !here ? h("div", { class: "empty stack-sm" },
         h("p", { text: tr("Transcreva esta gravação antes de gerar o resumo.") }),
         button(tr("Abrir transcrição"), this.openTranscript)) : null,
-      this.transcriptReady === true && !view.text ? h("p", { class: "empty", text: tr("O resumo aparecerá aqui após o processamento local.") }) : null,
+      this.transcriptReady === true && !view.text ? h("p", { class: "empty", text: tr("O resumo aparecerá aqui após o processamento.") }) : null,
       this.transcriptReady === true || here ? setup : null,
       this.versions.element,
     );
@@ -186,6 +198,7 @@ export class SummaryPanel {
   private async generate(): Promise<void> {
     const sessionId = this.sessionId;
     if (!sessionId || this.pending || this.transcriptReady !== true) return;
+    if (this.view?.summaryProvider && this.view.summaryProvider !== "local" && this.view.summaryReady === false) return;
     const token = ++this.token;
     this.pending = sessionId;
     this.messages.clear();

@@ -42,7 +42,9 @@ async function main(): Promise<void> {
   document.title = hello.displayName;
 
   const recording = new RecordingPage(bridge);
-  const library = new LibraryView(bridge, hello.enginePid);
+  const library = new LibraryView(bridge, hello.enginePid, () => {
+    if (go("settings")) settings.show("recording");
+  });
   const voice = new VoicePage(bridge);
   const settings = new SettingsPage(bridge, hello, (language, catalog) => {
     setCatalog(language, catalog);
@@ -76,7 +78,7 @@ async function main(): Promise<void> {
     { class: "nav", attrs: { "aria-label": tr("Destinos") } },
     h("div", { class: "nav-brand" }, h("img", { attrs: { src: "/snipvoice-icon.svg", alt: "" } }), h("span", { text: `SnipVoice ${hello.version}` })),
     ...DESTINATIONS.map((destination) => navItems[destination]),
-    h("p", { class: "nav-footer caption", text: `${tr("100% local")} · ${tr("sem upload automático")}` }),
+    h("p", { class: "nav-footer caption", text: tr("Transcrição local") }),
   );
   const main_ = h("main", { class: "content" });
   replace(root, nav, main_);
@@ -97,6 +99,7 @@ async function main(): Promise<void> {
   function go(destination: Destination): boolean {
     if (modalOpen()) return false;
     settings.finishShortcutCapture();
+    if (current === "settings" && destination !== "settings") settings.clearSummaryKey();
     const enteringLibrary = destination === "library" && !library.element.isConnected;
     current = destination;
     for (const item of DESTINATIONS) {

@@ -401,7 +401,7 @@ def _report_history_projection(report):
     if isinstance(model, dict):
         result["model"] = {
             key: _export_value(model[key])
-            for key in ("id", "sha256", "runtime", "context_limit")
+            for key in ("id", "sha256", "runtime", "context_limit", "provider")
             if key in model and isinstance(model[key], (str, int, float, bool))
         }
     citations = []

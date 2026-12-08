@@ -78,6 +78,7 @@ class RequestCancellationTests(unittest.TestCase):
         self.controller = MeetingController.__new__(MeetingController)
         self.controller._lock = threading.Lock()
         self.controller._prepare_models = False
+        self.controller._settings_getter = None
         self.controller._closed = self.controller._retention_active = self.controller._processing = False
         self.controller._final_copy_active = self.controller._playback_active = False
         self.controller._state, self.controller._play_thread = "idle", None
@@ -260,6 +261,7 @@ class MeetingControllerTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_generate_report_forwards_focus_and_session_target(self):
+        self.controller._settings_getter = lambda: {"meeting_summary_provider": "local"}
         intelligence = Mock()
         intelligence.generate_report.return_value = {"summary": "ok"}
         with patch.object(self.controller, "_intelligence", return_value=intelligence):
@@ -267,6 +269,170 @@ class MeetingControllerTests(unittest.TestCase):
                 "session", "model", profile="meeting_notes", focus="Priorize decisões.",
             )
         self.assertEqual(intelligence.generate_report.call_args.kwargs["focus"], "Priorize decisões.")
+        self.assertEqual(intelligence.generate_report.call_args.args, ("session", "model"))
+
+    @staticmethod
+    def _write_summary_transcript(store, session, revision, count=1):
+        for index in range(count):
+            store.add_transcript(session, revision, {
+                "id": f"segment-{index}", "track": "final", "start": index, "end": index + 1,
+                "text": "The team approved the plan.",
+            })
+        store.finish_revision(session, revision)
+
+    @staticmethod
+    def _api_report(_provider, _model, _key, _system, prompt, *, cancel_event):
+        payload = json.loads(prompt)
+        identifier = payload[0].get("id") or payload[0]["segment_ids"][0]
+        return json.dumps({"summary": "The plan was approved.", "segment_ids": [identifier],
+                           "decisions": [], "action_items": []})
+
+    def test_automatic_summary_sends_only_transcript_evidence_and_saves_provenance(self):
+        current = {"meeting_summary_provider": "openrouter", "meeting_summary_api_model": "test/fixture:free"}
+        self.controller._settings_getter = lambda: dict(current)
+        self.controller._prepare_models = True
+        settings = MeetingSettings(destination=self.temp.name, summary_provider="anthropic",
+                                   summary_api_model="stale-model")
+
+        def transcribe(store, session, _profile, _language, _cache, *, cancel_event):
+            pending = store.get(session, include_events=False)["revisions"][-1]["id"]
+            self._write_summary_transcript(store, session, pending)
+
+        key_marker = "synthetic-test-key-only-for-auth"
+        with patch.object(self.controller, "_prepare_transcription_profile", return_value="balanced"), \
+                patch.object(self.controller, "_prepare_summary_model") as local_model, \
+                patch("meeting_transcription.transcribe_meeting", side_effect=transcribe), \
+                patch("summary_credentials.get_key", return_value=key_marker) as key, \
+                patch("summary_providers.generate", side_effect=self._api_report) as api:
+            self.assertTrue(self.controller.start(settings))
+            self.assertTrue(self.capture.started.wait(2))
+            self.assertTrue(self.controller.stop())
+            self.controller._thread.join(5)
+        self.assertFalse(self.controller._thread.is_alive())
+        local_model.assert_not_called()
+        key.assert_called_once_with("openrouter")
+        api.assert_called_once()
+        provider, model, credential, _system, prompt = api.call_args.args
+        self.assertEqual((provider, model, credential), ("openrouter", "test/fixture:free", key_marker))
+        payload = json.loads(prompt)
+        self.assertEqual(payload[0], {"id": "S1", "text": "The team approved the plan."})
+        self.assertNotIn("profile_id", payload[-1])
+        self.assertNotIn("profile_hash", payload[-1])
+        self.assertNotIn(self.temp.name, prompt)
+        self.assertNotIn(key_marker, prompt)
+        session = self.controller.snapshot()["session_id"]
+        metadata = self.controller.store.get(session, include_events=False)
+        self.assertEqual(metadata["processing"]["summary"]["status"], "completed")
+        self.assertNotIn("meeting_summary_provider", metadata["settings"])
+        self.assertNotIn("meeting_summary_api_model", metadata["settings"])
+        self.assertNotIn(key_marker, json.dumps(metadata))
+        summary = metadata["summary"]
+        self.assertEqual(summary["segment_ids"], ["segment-0"])
+        self.assertEqual((summary["provider"], summary["model"], summary["runtime"]),
+                         ("openrouter", "test/fixture:free", "https"))
+        self.assertFalse(summary["offline_verified"])
+        self.assertNotIn("model_sha256", summary)
+
+    def test_library_regeneration_preserves_previous_version_on_provider_failure_and_cancel(self):
+        self.controller._settings_getter = lambda: {
+            "meeting_summary_provider": "openrouter", "meeting_summary_api_model": "test/fixture:free",
+        }
+        event = threading.Event()
+        store = self.controller.store
+        session = store.begin({})
+        store.finish(session)
+        revision = store.begin_revision(session, "balanced", "pt")
+        self._write_summary_transcript(store, session, revision)
+
+        def cancelled(*args, **kwargs):
+            event.set()
+            return self._api_report(*args, **kwargs)
+
+        def generate():
+            return self.controller.generate_report(session, "unused", profile="general", cancel_event=event)
+
+        with patch.object(self.controller, "_prepare_summary_model") as local_model, \
+                patch("summary_credentials.get_key", return_value="test-api-key"), \
+                patch("summary_providers.generate", side_effect=self._api_report) as api:
+            first = generate()
+            api.side_effect = None
+            api.return_value = "malformed output"
+            with self.assertRaises(ValueError):
+                generate()
+            api.side_effect = cancelled
+            with self.assertRaises(RuntimeError):
+                generate()
+        self.assertEqual(api.call_count, 3)
+        local_model.assert_not_called()
+        rows = self.controller.list_reports(session)
+        self.assertEqual([row["id"] for row in rows], [first["report_id"]])
+        report = self.controller.get_report(session, first["report_id"])
+        self.assertEqual(report["model"], {"id": "test/fixture:free", "runtime": "https", "provider": "openrouter"})
+        self.assertEqual(rows[0]["model"], report["model"])
+        self.assertEqual(report["generated"]["summary"]["citations"], ["segment-0"])
+
+    def test_switching_to_local_stops_later_requests_in_a_multichunk_job(self):
+        current = {"meeting_summary_provider": "openai", "meeting_summary_api_model": "test-model"}
+        self.controller._settings_getter = lambda: dict(current)
+        store = self.controller.store
+        session = store.begin({})
+        store.finish(session)
+        revision = store.begin_revision(session, "balanced", "pt")
+        self._write_summary_transcript(store, session, revision, count=65)
+
+        def switch_to_local(*args, **kwargs):
+            current["meeting_summary_provider"] = "local"
+            return self._api_report(*args, **kwargs)
+
+        with patch("summary_credentials.get_key", return_value="test-api-key"), \
+                patch("summary_providers.generate", side_effect=switch_to_local) as api:
+            with self.assertRaisesRegex(RuntimeError, "provedor ou o modelo de resumo mudou"):
+                self.controller.generate_report(session, "unused", profile="general")
+        api.assert_called_once()
+        self.assertEqual(self.controller.list_reports(session), [])
+
+    def test_later_chunks_use_replacement_keys_and_stop_when_the_key_is_removed(self):
+        self.controller._settings_getter = lambda: {
+            "meeting_summary_provider": "openai", "meeting_summary_api_model": "test-model",
+        }
+        store = self.controller.store
+        session = store.begin({})
+        store.finish(session)
+        revision = store.begin_revision(session, "balanced", "pt")
+        self._write_summary_transcript(store, session, revision, count=65)
+
+        with patch("summary_credentials.get_key", side_effect=["first-fixture-key", "replacement-fixture-key", None]), \
+                patch("summary_providers.generate", side_effect=self._api_report) as api:
+            with self.assertRaisesRegex(ValueError, "Salve a chave da API"):
+                self.controller.generate_report(session, "unused", profile="general")
+        self.assertEqual([call.args[2] for call in api.call_args_list],
+                         ["first-fixture-key", "replacement-fixture-key"])
+        self.assertEqual(self.controller.list_reports(session), [])
+
+    def test_chat_uses_local_runtime_while_summary_provider_is_external(self):
+        from summary_catalog import DEFAULT_SUMMARY_MODEL
+
+        self.controller._settings_getter = lambda: {
+            "meeting_summary_provider": "openai", "meeting_summary_api_model": "test-model",
+        }
+        store = self.controller.store
+        session = store.begin({})
+        store.finish(session)
+        revision = store.begin_revision(session, "balanced", "pt")
+        self._write_summary_transcript(store, session, revision)
+        runtime = Mock()
+        runtime.generate.return_value = json.dumps({
+            "answer": "The plan was approved.", "citations": ["segment-0"], "uncertainty": "low",
+        })
+        with patch("meeting_intelligence.summary_model_path", return_value="installed.gguf"), \
+                patch("meeting_intelligence.SummaryRuntime", return_value=runtime), \
+                patch("summary_credentials.get_key") as get_key, patch("summary_providers.generate") as api:
+            answer = self.controller.ask_this_meeting(session, "What happened?", DEFAULT_SUMMARY_MODEL)
+        self.assertEqual(answer["citations"], ["segment-0"])
+        self.assertEqual(answer["_provenance"]["model"]["runtime"], "llama.cpp")
+        runtime.generate.assert_called_once()
+        get_key.assert_not_called()
+        api.assert_not_called()
 
     def test_final_export_reaches_100_only_after_file_and_metadata_are_saved(self):
         session = self.controller.store.begin({})

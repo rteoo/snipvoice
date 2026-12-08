@@ -1,8 +1,8 @@
-"""Bounded, installed-only intelligence for one local meeting.
+"""Bounded summary and chat over canonical meeting transcripts.
 
 The module is deliberately independent from the GUI and capture controller.
-It validates canonical transcript evidence before opening a local model, keeps
-generated reports behind a small seam, and never persists answers.
+It validates transcript evidence and citations around generation. Reports may
+use a selected API provider, while question answering uses an installed model.
 """
 
 import copy
@@ -450,8 +450,44 @@ def _restore_citations(document, originals):
     }
 
 
+class _ApiSummaryRuntime:
+    """Use the report pipeline's bounded evidence and JSON validation over HTTPS."""
+
+    def __init__(self, provider, model, authorize_request):
+        from summary_providers import is_valid_model
+
+        if not is_valid_model(provider, model):
+            raise ValueError(tr("Informe um ID de modelo válido para o provedor de resumo."))
+        self.provider = provider
+        self.model = model
+        self._authorize_request = authorize_request
+
+    def generate(self, system_prompt, evidence, cancel_event=None, disable_thinking=False):
+        from summary_credentials import get_key
+        from summary_providers import generate
+
+        if self._authorize_request is not None:
+            self._authorize_request()
+        key = get_key(self.provider)
+        if not key:
+            raise ValueError(tr("Salve a chave da API do provedor de resumo nas configurações de gravação."))
+        # Keep profile identity and hashes with the local report provenance.
+        payload = [
+            {name: value for name, value in item.items() if name not in {"profile_id", "profile_hash"}}
+            if isinstance(item, dict) and item.get("kind") == "profile" else item
+            for item in evidence
+        ]
+        prompt = json.dumps(payload, ensure_ascii=False)
+        if self._authorize_request is not None:
+            self._authorize_request()
+        return generate(self.provider, self.model, key, system_prompt, prompt, cancel_event=cancel_event)
+
+    def close(self):
+        """The HTTPS transport owns and closes its connection for each request."""
+
+
 class MeetingIntelligence:
-    """Deep seam for local reports and non-persistent meeting questions."""
+    """Generate validated reports and answer questions from local evidence."""
 
     MAX_CONTEXT = MAX_CONTEXT
 
@@ -1155,7 +1191,7 @@ class MeetingIntelligence:
                 result[key] = copy.deepcopy(value)
         return result
 
-    def _report_envelope(self, session_id, selected, profile, model, entry, context,
+    def _report_envelope(self, session_id, selected, profile, model_provenance,
                          generated, *, kind="report", question=None):
         if kind not in {"report", "qa"}:
             raise ValueError(tr("O tipo do relatório é inválido."))
@@ -1175,19 +1211,15 @@ class MeetingIntelligence:
             "profile_version": profile["version"],
             "session_id": session_id,
             "transcript_revision": selected["id"],
-            "model": {
-                "id": model,
-                "sha256": entry["sha256"],
-                "runtime": "llama.cpp",
-                "context_limit": context,
-            },
+            "model": model_provenance,
             "generated": value,
             "status": "completed",
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
 
     def generate_report(self, session_id, model, *, profile=None, revision=None,
-                        language=None, cancel_event=None, legacy=False, focus=None):
+                        language=None, cancel_event=None, legacy=False, focus=None,
+                        provider="local", authorize_request=None):
         """Generate and atomically save one structured report revision."""
         self._cancel(cancel_event, tr("O resumo foi cancelado; o resumo anterior foi preservado."))
         metadata = self._metadata(session_id)
@@ -1197,7 +1229,16 @@ class MeetingIntelligence:
         first = next((candidate for candidate in source_segments if candidate["text"].strip()), None)
         if first is None:
             raise ValueError(tr("A transcrição não contém texto para resumir."))
-        entry, model_file, context, budget = self._model(model)
+        if provider == "local":
+            entry, model_file, context, budget = self._model(model)
+            model_provenance = {"id": model, "sha256": entry["sha256"],
+                                "runtime": "llama.cpp", "context_limit": context}
+        else:
+            # Use the same evidence ceiling regardless of a provider's advertised
+            # context. It bounds what gets sent and the amount of reduction work.
+            budget = int((MAX_CONTEXT - RESERVED_CONTEXT_TOKENS) * EVIDENCE_BYTES_PER_TOKEN)
+            entry = {}
+            model_provenance = {"id": model, "runtime": "https", "provider": provider}
         payload_budget = budget
         focus_evidence = self._focus_evidence(focus)
         guidance = [self._profile_evidence(selected_profile, self._output_limit(payload_budget))]
@@ -1207,7 +1248,8 @@ class MeetingIntelligence:
             budget, guidance
         )
         segments = itertools.chain((first,), source_segments)
-        runtime = self.runtime_factory(model_file, context)
+        runtime = (self.runtime_factory(model_file, context) if provider == "local"
+                   else _ApiSummaryRuntime(provider, model, authorize_request))
         levels = []
         chunks_processed = 0
         detailed_notes = []
@@ -1330,14 +1372,17 @@ class MeetingIntelligence:
         self._cancel(cancel_event, tr("O resumo foi cancelado; o resultado anterior foi preservado."))
         result = dict(final,
                       model=model,
-                      model_sha256=entry["sha256"],
                       revision=selected["id"],
                       chunks_processed=chunks_processed,
-                      runtime="llama.cpp",
-                      offline_verified=True,
+                      runtime=model_provenance["runtime"],
+                      offline_verified=provider == "local",
                       timing_precision="audio_chunks",
                       source_revision_status=selected.get("status"),
                       created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        if provider == "local":
+            result["model_sha256"] = entry["sha256"]
+        else:
+            result["provider"] = provider
         if not legacy:
             result.update(profile_id=selected_profile["id"],
                           profile_version=selected_profile["version"],
@@ -1346,7 +1391,7 @@ class MeetingIntelligence:
             owner = self._report_owner()
             if owner is not None:
                 envelope = self._report_envelope(
-                    session_id, selected, selected_profile, model, entry, context, final,
+                    session_id, selected, selected_profile, model_provenance, final,
                 )
                 saved = owner.save_report(session_id, envelope)
                 # Keep the returned compatibility projection useful to callers
@@ -1831,7 +1876,9 @@ class MeetingIntelligence:
         return owner.save_report(
             session_id,
             self._report_envelope(
-                session_id, selected, profile, effective_model, entry, context, value,
+                session_id, selected, profile,
+                {"id": effective_model, "sha256": entry["sha256"],
+                 "runtime": "llama.cpp", "context_limit": context}, value,
                 kind="qa", question=None,
             ),
         )

@@ -1820,7 +1820,7 @@ class MeetingGuiLogicTests(unittest.TestCase):
         view._processing_launched("meeting", False, "HRESULT 0x88890004")
 
         kind, title, body, details = said(view)
-        self.assertEqual((kind, title), ("problem", "Não foi possível iniciar o processamento local"))
+        self.assertEqual((kind, title), ("problem", "Não foi possível iniciar o processamento"))
         self.assertNotIn("HRESULT", title + body)
         self.assertIn("HRESULT", details)
         # What happened, what it affects, what to do: and no pointer to another tab.
@@ -2296,7 +2296,7 @@ class MeetingGuiLogicTests(unittest.TestCase):
                     {"stage": "summary", "status": stage_status, "error": "model unavailable"}
                     if incomplete else None)
                 self.assertEqual(said(view)[:2], (
-                    "receipt", "Resultado local atualizado. Revise a transcrição e o resumo."))
+                    "receipt", "Resultado atualizado. Revise a transcrição e o resumo."))
                 view.selected = "meeting-2"
                 view.messages.receipt("library", "Selected another recording")
                 callback(operation(), None)
@@ -4220,6 +4220,67 @@ class MeetingWindowSmokeTests(unittest.TestCase):
             view.close_without_prompt(destroy=False)
             manager.destroy()
             self.root.update()
+
+    def test_summary_provider_settings_keep_api_keys_write_only(self):
+        from manager_summary_providers import SummaryProviderActions
+
+        saved_settings, keys = {}, {}
+
+        def persist(payload):
+            saved_settings.update(payload)
+            return True
+
+        actions = SummaryProviderActions(saved_settings.copy, persist)
+        with mock.patch.multiple(
+            "manager_summary_providers.vault",
+            has_key=keys.__contains__, set_key=keys.__setitem__, delete_key=keys.__delitem__,
+        ):
+            view, notebook = self._embedded_view(summary_provider_actions=actions)
+            notebook.select(view.settings_tab)
+            view.settings_sections.select("recording")
+            self._drain(view)
+            self.assertEqual(view._summary_provider_active.get(), "Provedor ativo: Local")
+            self.assertFalse(view._summary_provider_remote.winfo_ismapped())
+
+            picker = view._summary_provider_pick
+            picker.set("OpenRouter")
+            picker.event_generate("<<ComboboxSelected>>")
+            view._summary_provider_model.set("example/meeting-model")
+            key = view._summary_provider_key
+            self.assertEqual(key.cget("show"), "*")
+            self.assertTrue(view._summary_provider_downstream.winfo_manager())
+            self.assertEqual(str(view._summary_provider_save.cget("state")), "disabled")
+            for synthetic_key in ("fixture-first-key", "fixture-replacement-key"):
+                key.insert(0, synthetic_key)
+                view._summary_provider_set_key.invoke()
+                self._drain(view)
+                self.assertEqual(key.get(), "")
+                self.assertEqual(keys, {"openrouter": synthetic_key})
+                self.assertNotIn(synthetic_key, str(saved_settings))
+
+            view._summary_provider_save.invoke()
+            self._drain(view)
+            self.assertEqual(
+                saved_settings,
+                {"meeting_summary_provider": "openrouter", "meeting_summary_api_model": "example/meeting-model"},
+            )
+            key.insert(0, "fixture-unsaved-key")
+            view.settings_sections.select("general")
+            view.settings_sections.select("recording")
+            self._drain(view)
+            self.assertEqual(key.get(), "")
+            self.assertEqual(view._summary_provider_key_status.get(), "Chave de API salva")
+            view._summary_provider_delete_key.invoke()
+            self._drain(view)
+            self.assertFalse(keys)
+            self.assertEqual(view._summary_provider_key_status.get(), "Nenhuma chave de API salva")
+
+            picker.set("Local")
+            picker.event_generate("<<ComboboxSelected>>")
+            view._summary_provider_save.invoke()
+            self._drain(view)
+            self.assertEqual(view._summary_provider_active.get(), "Provedor ativo: Local")
+            self.assertFalse(view._summary_provider_remote.winfo_ismapped())
 
 
     def _library_view(self, geometry="1120x820", **options):

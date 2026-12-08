@@ -108,6 +108,7 @@ from voice_dispatch import VoiceTarget
 from voice_indicator import VoiceStatusIndicator
 from voice_support import VoiceController
 from meeting_library import MeetingLibrary
+from manager_summary_providers import SummaryProviderActions
 from meeting_support import CAPTURE_STATES, MeetingController, start_blocker
 from meeting_settings import resolve_meeting_settings, validate_hotkey_conflicts
 
@@ -309,6 +310,9 @@ class Snipvoice:
         self._meeting_startup_status = N_("Preparando privacidade e recuperação local…")
         self._meeting_startup_error = ""
         self._settings_lock = threading.RLock()
+        self._summary_provider_actions = SummaryProviderActions(
+            lambda: dict(self.settings), self._persist_voice_settings,
+        )
         self._commands_lock = threading.Lock()
         self.snippets = {}
         self.trigger_index = compile_trigger_index({})
@@ -332,7 +336,7 @@ class Snipvoice:
         self.meeting_library = MeetingLibrary(meeting_root, workspace_root=self.data_dir)
         self.meetings = MeetingController(
             meeting_root, self.voice, notify=self.notify_error, library=self.meeting_library,
-            prepare_models=True,
+            prepare_models=True, settings_getter=lambda: dict(self.settings),
         )
 
     def open_meetings(self, icon=None, item=None):
@@ -553,6 +557,7 @@ class Snipvoice:
             display_name=APP_DISPLAY_NAME, version=APP_VERSION,
         )
         api.extensions = [
+            self._summary_provider_actions,
             LibraryActions(
                 meetings=self.meetings, meeting_settings=api.saved_meeting_settings,
                 summary_model_installed=summary_models.summary_model_is_installed,
@@ -695,20 +700,12 @@ class Snipvoice:
         privacy.pack(side=tk.BOTTOM, fill=tk.X, padx=(ui.space_sm, 0))
         tk.Label(
             privacy,
-            text=tr("100% local"),
+            text=tr("Transcrição local"),
             font=ui.caption(),
             bg=ui.surface_alt,
             fg=ui.text_muted,
             anchor="w",
         ).pack(fill=tk.X)
-        tk.Label(
-            privacy,
-            text=tr("sem upload automático"),
-            font=ui.caption(),
-            bg=ui.surface_alt,
-            fg=ui.text_muted,
-            anchor="w",
-        ).pack(fill=tk.X, pady=(ui.space_xs, 0))
 
         notebook = ttk.Notebook(window, style="Pages.TNotebook")
         self._manager_notebook = notebook
@@ -731,6 +728,7 @@ class Snipvoice:
             relocate_data=self.request_data_relocation,
             models_location=self.models_location,
             relocate_models=self.request_models_relocation,
+            summary_provider_actions=self._summary_provider_actions,
         )
         dictation_settings = meeting_view.settings_sections.add("dictation", tr("Ditado"))
         leave_settings = meeting_view.request_leave_settings

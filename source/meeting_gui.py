@@ -109,6 +109,13 @@ PROCESSING_STAGES = ("audio", "transcription", "summary", "capture_cleanup")
 # give way first, so the title stays the recording's identity at the smallest window.
 SESSION_TITLE_MIN = 190
 SUMMARY_LABELS = {entry["id"]: entry["label"] for entry in summary_catalog()}
+SUMMARY_PROVIDERS = {
+    "local": "Local",
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "gemini": "Google AI Studio (Gemini)",
+    "openrouter": "OpenRouter",
+}
 # The pages that own a message slot: what happens on one is written on that page.
 DESTINATIONS = ("recording", "library", "settings")
 # The recording sources, named as the page names them and as prose ("sem áudio do sistema").
@@ -807,12 +814,13 @@ class MeetingWindow:
                  on_appearance_changed=None, *,
                  window=None, notebook=None, data_location=None, relocate_data=None,
                  models_location=None, relocate_models=None, on_language_changed=None,
-                 set_window_icon=None):
+                 set_window_icon=None, summary_provider_actions=None):
         self.root, self.controller = root, controller
         self.set_window_icon = set_window_icon
         self.data_location, self.relocate_data = data_location, relocate_data
         self.models_location, self.relocate_models = models_location, relocate_models
         self.settings_getter, self.persist_settings = settings_getter, persist_settings
+        self.summary_provider_actions = summary_provider_actions
         self.on_settings_changed = on_settings_changed
         self.on_recording_state_changed = on_recording_state_changed
         self.on_appearance_changed = on_appearance_changed
@@ -2077,7 +2085,7 @@ class MeetingWindow:
         settings_card.columnconfigure(0, weight=1)
         automation = tk.Frame(settings_card, bg=self.ui.card)
         self._wrap_label(
-            automation, tr("A transcrição e o resumo são preparados neste computador."),
+            automation, tr("A transcrição é preparada neste computador."),
             bg=self.ui.card, fg=self.ui.text_muted, anchor="w",
         ).pack(fill="x", pady=(0, self.ui.space_sm))
         self.voice_boost_check = tk.Checkbutton(
@@ -2100,6 +2108,8 @@ class MeetingWindow:
         )
         note.grid(row=note_row, column=0, sticky="ew", pady=note_pady)
         self._build_settings_bar(recording_settings, "recording")
+        if self.summary_provider_actions is not None:
+            self._build_summary_provider_card(recording_settings)
         self._build_settings_bar(privacy, "privacy")
         # Setup and transport on the left, the live signal on the right: side
         # by side the page fits the window instead of scrolling one tall card.
@@ -2325,6 +2335,182 @@ class MeetingWindow:
             button = getattr(self, name, None)
             if button is not None:
                 self._show_cancel(button, running)
+
+    def _build_summary_provider_card(self, parent):
+        card = self._card(parent)
+        card.pack(fill="x", pady=(0, self.ui.space_md))
+        self._label(card, tr("Geração de resumos"), font=self.ui.font(11, "bold"),
+                    bg=self.ui.card, fg=self.ui.text_strong).pack(anchor="w")
+        self._summary_provider_state = None
+        self._summary_provider_busy = False
+        self._summary_provider_active = tk.StringVar(self.window)
+        self._summary_provider_status = tk.StringVar(self.window)
+        self._summary_provider_model = tk.StringVar(self.window)
+        self._summary_provider_key_status = tk.StringVar(self.window)
+        for text, variable in (
+            ("", self._summary_provider_active),
+            (tr("Ao salvar um provedor externo, os resumos automáticos e manuais enviam o texto "
+                "da transcrição ao serviço escolhido e podem gerar cobranças. Selecione Local e "
+                "salve para interromper novos envios."), None),
+        ):
+            self._wrap_label(card, text, textvariable=variable, bg=self.ui.card,
+                             fg=self.ui.text_muted, anchor="w", justify="left").pack(fill="x")
+        self._label(card, tr("Provedor de resumo"), bg=self.ui.card).pack(anchor="w", pady=(self.ui.space_sm, 0))
+        self._summary_provider_pick = ttk.Combobox(
+            card, values=[tr(label) for label in SUMMARY_PROVIDERS.values()], state="disabled",
+        )
+        self._summary_provider_pick.current(0)
+        self._summary_provider_pick.pack(fill="x")
+        self._summary_provider_pick.bind("<<ComboboxSelected>>", self._summary_provider_changed)
+        self._summary_provider_remote = tk.Frame(card, bg=self.ui.card)
+        remote = self._summary_provider_remote
+        self._label(remote, tr("Identificador do modelo"), bg=self.ui.card).pack(anchor="w", pady=(self.ui.space_sm, 0))
+        self._summary_provider_model_entry = self._entry(remote, self._summary_provider_model)
+        self._summary_provider_model_entry.pack(fill="x")
+        self._label(remote, tr("Chave de API"), bg=self.ui.card).pack(anchor="w", pady=(self.ui.space_sm, 0))
+        self._summary_provider_key = self._entry(remote, None)
+        self._summary_provider_key.configure(show="*", exportselection=False)
+        self._summary_provider_key.pack(fill="x")
+        self._wrap_label(remote, "", textvariable=self._summary_provider_key_status, bg=self.ui.card,
+                         fg=self.ui.text_muted, anchor="w", justify="left").pack(fill="x")
+        key_buttons = tk.Frame(remote, bg=self.ui.card)
+        key_buttons.pack(fill="x", pady=(self.ui.space_xs, 0))
+        self._summary_provider_set_key = self._button(
+            key_buttons, tr("Salvar chave de API"), self._save_summary_provider_key,
+        )
+        self._summary_provider_set_key.pack(side="left", padx=(0, self.ui.space_xs))
+        self._summary_provider_delete_key = self._button(
+            key_buttons, tr("Remover chave de API"), lambda: self._save_summary_provider_key(remove=True),
+        )
+        self._summary_provider_delete_key.pack(side="left")
+        self._summary_provider_downstream = self._wrap_label(
+            remote, tr("O OpenRouter pode enviar o texto a outro provedor que execute o modelo escolhido."),
+            bg=self.ui.card, fg=self.ui.text_muted, anchor="w", justify="left",
+        )
+        self._summary_provider_buttons = tk.Frame(card, bg=self.ui.card)
+        self._summary_provider_buttons.pack(fill="x", pady=(self.ui.space_sm, 0))
+        self._summary_provider_save = self._button(
+            self._summary_provider_buttons, tr("Salvar provedor"), self._save_summary_provider, accent=True,
+        )
+        self._summary_provider_save.pack(side="left", padx=(0, self.ui.space_xs))
+        self._summary_provider_retry = self._button(
+            self._summary_provider_buttons, tr("Tentar novamente"), self._load_summary_provider,
+        )
+        self._wrap_label(card, "", textvariable=self._summary_provider_status, bg=self.ui.card,
+                         fg=self.ui.text_muted, anchor="w", justify="left").pack(fill="x")
+        self._summary_provider_model.trace_add("write", lambda *_args: self._sync_summary_provider_card())
+        card.bind("<Map>", self._summary_provider_mapped)
+        card.bind("<Unmap>", lambda _event: self._summary_provider_key.delete(0, "end"))
+        self._sync_summary_provider_card()
+
+    def _picked_summary_provider(self):
+        return tuple(SUMMARY_PROVIDERS)[self._summary_provider_pick.current()]
+
+    def _summary_provider_mapped(self, _event):
+        if self._summary_provider_state is None:
+            self._load_summary_provider()
+
+    def _summary_provider_changed(self, _event):
+        self._summary_provider_key.delete(0, "end")
+        state = self._summary_provider_state
+        model = state["model"] if state["provider"] == self._picked_summary_provider() else ""
+        self._summary_provider_model.set(model)
+        self._summary_provider_status.set("")
+
+    def _sync_summary_provider_card(self):
+        state = self._summary_provider_state
+        provider = self._picked_summary_provider()
+        model = self._summary_provider_model.get().strip()
+        loaded = state is not None
+        idle = loaded and not self._summary_provider_busy
+        available = loaded and state["keyStoreAvailable"]
+        remote = loaded and provider != "local"
+        key_present = remote and state["keys"].get(provider, False)
+        dirty = loaded and (provider != state["provider"] or model != state["model"])
+        self._summary_provider_active.set(
+            tr("Provedor ativo: {provider}", provider=tr(SUMMARY_PROVIDERS[state["provider"]])) if loaded else "",
+        )
+        self._summary_provider_key_status.set(
+            tr("O cofre de credenciais não está disponível. Desbloqueie-o e tente novamente.") if not available
+            else tr("Chave de API salva") if key_present else tr("Nenhuma chave de API salva"),
+        )
+        self._summary_provider_pick.configure(state="readonly" if idle else "disabled")
+        self._summary_provider_model_entry.configure(state="normal" if idle else "disabled")
+        self._summary_provider_key.configure(state="normal" if idle and available else "disabled")
+        self._summary_provider_set_key.configure(state="normal" if idle and available else "disabled")
+        self._summary_provider_delete_key.configure(state="normal" if idle and key_present else "disabled")
+        ready = dirty and (provider == "local" or model and key_present)
+        self._summary_provider_save.configure(state="normal" if idle and ready else "disabled")
+        if remote:
+            self._summary_provider_remote.pack(fill="x", before=self._summary_provider_buttons)
+        else:
+            self._summary_provider_remote.pack_forget()
+        if provider == "openrouter" and remote:
+            self._summary_provider_downstream.pack(fill="x", pady=(self.ui.space_xs, 0))
+        else:
+            self._summary_provider_downstream.pack_forget()
+        if not self._summary_provider_busy and not available:
+            self._summary_provider_retry.pack(side="left")
+        else:
+            self._summary_provider_retry.pack_forget()
+
+    def _load_summary_provider(self):
+        self._request_summary_provider(self.summary_provider_actions.settings, {}, "", loading=True)
+
+    def _save_summary_provider(self):
+        provider = self._picked_summary_provider()
+        self._summary_provider_key.delete(0, "end")
+        self._request_summary_provider(
+            self.summary_provider_actions.save,
+            {"provider": provider, "model": self._summary_provider_model.get().strip()},
+            tr("Provedor de resumo salvo."), reset=True,
+        )
+
+    def _save_summary_provider_key(self, remove=False):
+        params = {"provider": self._picked_summary_provider()}
+        if not remove:
+            params["key"] = self._summary_provider_key.get().strip()
+        self._summary_provider_key.delete(0, "end")
+        actions = self.summary_provider_actions
+        operation = actions.delete_key if remove else actions.set_key
+        receipt = tr("Chave de API removida.") if remove else tr("Chave de API salva.")
+        self._request_summary_provider(operation, params, receipt)
+
+    def _request_summary_provider(self, operation, params, receipt, *, loading=False, reset=False):
+        from manager_bridge import RpcFailure
+
+        if self._summary_provider_busy:
+            return
+        self._summary_provider_busy = True
+        self._summary_provider_status.set(tr("Carregando…") if loading else tr("Salvando…"))
+        self._sync_summary_provider_card()
+
+        def run():
+            try:
+                return operation(params)
+            except RpcFailure:
+                raise
+            except Exception:
+                raise RuntimeError(tr("Não foi possível concluir a operação")) from None
+            finally:
+                params.pop("key", None)
+
+        def loaded(state, error):
+            self._summary_provider_busy = False
+            if error:
+                self._summary_provider_status.set(error)
+            else:
+                use_saved = reset or self._summary_provider_state is None
+                self._summary_provider_state = state
+                if use_saved:
+                    self._summary_provider_pick.current(tuple(SUMMARY_PROVIDERS).index(state["provider"]))
+                    self._summary_provider_model.set(state["model"])
+                self._summary_provider_status.set(receipt)
+            self._sync_summary_provider_card()
+
+        if not self._submit("summary_provider", run, loaded):
+            params.pop("key", None)
+            loaded(None, tr("Fila de operações ocupada."))
 
     def _build_summary_models(self, parent):
         self.summary_model_buttons = {}
@@ -2860,6 +3046,9 @@ class MeetingWindow:
             self.summary_focus_panel, tr("Ex.: priorize próximos passos e dúvidas que precisam de decisão."),
             fg=self.ui.text_muted, anchor="w", justify="left",
         ).pack(fill="x")
+        self._summary_request_disclosure = self._wrap_label(
+            summary_setup, "", fg=self.ui.text_muted, anchor="w", justify="left",
+        )
         generate_row = ttk.Frame(summary_setup, style="Meeting.TFrame")
         generate_row.pack(fill="x", pady=(8, 0))
         self.regenerate_summary_button = self._button(
@@ -2887,7 +3076,7 @@ class MeetingWindow:
         summary_scroll.pack(side="right", fill="y")
         self.summary.pack(side="left", fill="both", expand=True)
         self.summary.configure(yscrollcommand=summary_scroll.set)
-        self.summary.insert("1.0", tr("O resumo aparecerá aqui após o processamento local."))
+        self.summary.insert("1.0", tr("O resumo aparecerá aqui após o processamento."))
         self.summary.configure(state="disabled")
         self.copy_summary_button = self._button(summary_header, tr("Copiar resumo"), self.copy_summary, accent=True)
         self.copy_summary_button.pack(side="right")
@@ -4085,7 +4274,7 @@ class MeetingWindow:
         event = self.summary_request_cancel
         self._summary_cancel_requested = None
         self._summary_completion_context = self._current_completion_context()
-        self.summary_status.set(tr("Gerando {name} localmente… O resumo atual será preservado.", name=profile["name"]))
+        self.summary_status.set(tr("Gerando {name}… O resumo atual será preservado.", name=profile["name"]))
         self._sync_summary_controls()
         submitted = self._submit(
             "generate_report",
@@ -4121,6 +4310,17 @@ class MeetingWindow:
         label = tr("Gerar outra versão") if self.summary_text else tr("Gerar resumo")
         ui_theme.disclosure(self.summary_setup_toggle, label, bool(self.summary_setup.winfo_manager()), self.ui)
         setup_open = bool(self.summary_setup.winfo_manager())
+        disclosure = getattr(self, "_summary_request_disclosure", None)
+        if disclosure is not None and setup_open:
+            provider = self.settings_getter().get("meeting_summary_provider", "local")
+            if provider != "local" and provider in SUMMARY_PROVIDERS:
+                disclosure.configure(text=tr(
+                    "Gerar um resumo envia o texto da transcrição para {provider} e pode gerar cobranças.",
+                    provider=SUMMARY_PROVIDERS[provider],
+                ))
+                disclosure.pack(fill="x", pady=(self.ui.space_sm, 0), before=self.regenerate_summary_button.master)
+            else:
+                disclosure.pack_forget()
         for widget, primary in (
             (self.copy_summary_button, bool(self.summary_text)),
             (self.regenerate_summary_button, not self.summary_text and setup_open),
@@ -4202,7 +4402,7 @@ class MeetingWindow:
         if isinstance(model, dict):
             result["model"] = {
                 key: model[key]
-                for key in ("id", "sha256", "runtime", "context_limit")
+                for key in ("id", "sha256", "runtime", "context_limit", "provider")
                 if key in model and isinstance(model[key], (str, int, float, bool))
             }
         return result
@@ -4296,13 +4496,19 @@ class MeetingWindow:
         else:
             self.report_section_choice.set("")
         model = self.selected_report.get("model", {})
-        self.report_provenance.set(
-            tr("Perfil {profile} v{version} · revisão {revision} · modelo {model} · SHA-256 {sha}…",
-               profile=self.selected_report.get("profile_id", tr("legado")),
-               version=self.selected_report.get("profile_version", "?"),
-               revision=self.selected_report.get("transcript_revision", "?"),
-               model=model.get("id", "?"), sha=str(model.get("sha256", ""))[:16])
+        provenance = tr(
+            "Perfil {profile} v{version} · revisão {revision} · modelo {model}",
+            profile=self.selected_report.get("profile_id", tr("legado")),
+            version=self.selected_report.get("profile_version", "?"),
+            revision=self.selected_report.get("transcript_revision", "?"),
+            model=model.get("id", "?"),
         )
+        provider = SUMMARY_PROVIDERS.get(model.get("provider"))
+        if provider:
+            provenance += f" · {provider}"
+        elif model.get("sha256"):
+            provenance += f" · SHA-256 {str(model['sha256'])[:16]}…"
+        self.report_provenance.set(provenance)
         self._render_report_section()
         self._render_report_citations()
 
@@ -7436,7 +7642,7 @@ class MeetingWindow:
     def _processing_launched(self, session_id, accepted, error):
         if error or not accepted:
             if error:
-                self._fail("library", tr("Não foi possível iniciar o processamento local"),
+                self._fail("library", tr("Não foi possível iniciar o processamento"),
                            tr("Nada foi alterado. Tente de novo."), error=error,
                            session=session_id or None)
             else:
@@ -7497,7 +7703,7 @@ class MeetingWindow:
             self._update_transcript_paging_controls()
             self._load_transcript_document()
             self.refresh_reports(session_id)
-            self._say("library", tr("Resultado local atualizado. Revise a transcrição e o resumo."),
+            self._say("library", tr("Resultado atualizado. Revise a transcrição e o resumo."),
                       session=session_id)
             if completed and not processing_issue and summary:
                 self._summary_completed(session_id, completion_context)
@@ -7518,7 +7724,7 @@ class MeetingWindow:
         text = format_summary(value)
         self.summary.configure(state="normal")
         self.summary.delete("1.0", "end")
-        self.summary.insert("1.0", text[:65536] or tr("O resumo aparecerá aqui após o processamento local."))
+        self.summary.insert("1.0", text[:65536] or tr("O resumo aparecerá aqui após o processamento."))
         self.summary.tag_configure("heading", font=self.ui.heading(), spacing1=self.ui.space_lg,
                                    spacing3=self.ui.space_sm)
         self.summary.tag_configure("bullet", lmargin1=self.ui.space_sm, lmargin2=self.ui.space_lg,
@@ -7542,7 +7748,7 @@ class MeetingWindow:
         """What the line under Gerar resumo says while nothing is running."""
         return (
             tr("Resumo salvo. Escolha um formato para gerar outra versão.") if text
-            else tr("O resumo é gerado localmente após a transcrição.")
+            else tr("O resumo é gerado após a transcrição.")
         )
 
     def _apply_playback_snapshot(self, snapshot):
@@ -7898,7 +8104,7 @@ def add_meeting_tabs(root, window, notebook, controller, settings_getter,
                      on_recording_state_changed=None, on_appearance_changed=None,
                      data_location=None, relocate_data=None,
                      models_location=None, relocate_models=None, on_language_changed=None,
-                     set_window_icon=None):
+                     set_window_icon=None, summary_provider_actions=None):
     """Attach recording and library tabs to the shared application window."""
     view = MeetingWindow(
         root, controller, settings_getter, persist_settings, on_settings_changed,
@@ -7907,6 +8113,7 @@ def add_meeting_tabs(root, window, notebook, controller, settings_getter,
         data_location=data_location, relocate_data=relocate_data,
         models_location=models_location, relocate_models=relocate_models,
         on_language_changed=on_language_changed, set_window_icon=set_window_icon,
+        summary_provider_actions=summary_provider_actions,
     )
     window._meeting_view = view
     return view

@@ -108,6 +108,7 @@ export class SettingsPage {
   /** Opens one section; drafts keep their unsaved values while another is shown. */
   show(section: Section): void {
     this.finishShortcutCapture();
+    if (this.section === "recording" && section !== "recording") this.clearSummaryKey();
     this.section = section;
     this.sectionSelect.value = section;
     this.tabs.querySelectorAll<HTMLElement>("[role=tab]").forEach((tab) => {
@@ -137,6 +138,10 @@ export class SettingsPage {
 
   finishShortcutCapture(): void {
     this.dictation.finishShortcutCapture();
+  }
+
+  clearSummaryKey(): void {
+    this.recording.clearSummaryKey();
   }
 
   private async loadLocations(): Promise<void> {

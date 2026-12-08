@@ -7,6 +7,7 @@ from i18n import N_, tr
 from voice_catalog import DEFAULT_PROFILE, LANGUAGE_AUTO, RETIRED_PROFILES, is_selectable_profile, is_known_language
 from voice_hotkey import parse_chord
 from summary_catalog import DEFAULT_SUMMARY_MODEL, is_known_summary_model
+from summary_providers import PROVIDERS as API_SUMMARY_PROVIDERS, is_valid_model
 
 SOURCES = ("both", "microphone", "system")
 MAX_DESTINATION_LENGTH = 4096
@@ -108,6 +109,8 @@ class MeetingSettings:
     auto_summary: bool = False
     voice_boost: bool = True
     follows_dictation: bool = True
+    summary_provider: str = "local"
+    summary_api_model: str = ""
 
     @property
     def profile_setting(self):
@@ -120,12 +123,42 @@ class MeetingSettings:
                 "meeting_system": self.system.payload(), "meeting_hotkey": self.hotkey,
                 "meeting_profile": self.profile_setting, "meeting_language": self.language,
                 "meeting_summary_model": self.summary_model,
+                "meeting_summary_provider": self.summary_provider,
+                "meeting_summary_api_model": self.summary_api_model,
                 "meeting_destination": self.destination,
                 "meeting_input_enabled": self.input_enabled,
                 "meeting_output_enabled": self.output_enabled,
                 "meeting_auto_transcribe": self.auto_transcribe,
                 "meeting_auto_summary": self.auto_summary,
                 "meeting_voice_boost": self.voice_boost}
+
+
+def _resolve_local_summary_model(data):
+    model = data.get("meeting_summary_model", DEFAULT_SUMMARY_MODEL)
+    if isinstance(model, str):
+        model = LEGACY_SUMMARY_MODELS.get(model, model)
+    return model if isinstance(model, str) and is_known_summary_model(model) else DEFAULT_SUMMARY_MODEL
+
+
+def resolve_summary_preferences(data):
+    """Validate stored API routing before saving or starting a summary job."""
+    provider = data.get("meeting_summary_provider", "local")
+    if provider not in ("local", *API_SUMMARY_PROVIDERS):
+        raise ValueError(tr("Selecione um provedor de resumo disponível."))
+    if provider == "local":
+        return provider, ""
+    model = data.get("meeting_summary_api_model", "")
+    if not isinstance(model, str):
+        raise ValueError(tr("Informe um ID de modelo válido para o provedor de resumo."))
+    model = model.strip()
+    if model and not is_valid_model(provider, model):
+        raise ValueError(tr("Informe um ID de modelo válido para o provedor de resumo."))
+    return provider, model
+
+
+def resolve_summary_route(data):
+    provider, model = resolve_summary_preferences(data)
+    return provider, _resolve_local_summary_model(data) if provider == "local" else model
 
 
 def resolve_meeting_settings(value):
@@ -147,12 +180,17 @@ def resolve_meeting_settings(value):
     language = data.get("meeting_language", LANGUAGE_AUTO)
     if not is_known_language(language):
         raise ValueError(tr("Selecione um idioma de transcrição válido."))
-    model = data.get("meeting_summary_model", DEFAULT_SUMMARY_MODEL)
     # Migrate previous built-in IDs and former free-form Ollama settings.
-    if isinstance(model, str):
-        model = LEGACY_SUMMARY_MODELS.get(model, model)
-    if not isinstance(model, str) or not is_known_summary_model(model):
-        model = DEFAULT_SUMMARY_MODEL
+    model = _resolve_local_summary_model(data)
+    summary_provider = data.get("meeting_summary_provider", "local")
+    if summary_provider not in ("local", *API_SUMMARY_PROVIDERS):
+        summary_provider = "local"
+    try:
+        _, summary_api_model = resolve_summary_preferences(data)
+    except ValueError:
+        # A damaged summary preference must not prevent recording or settings
+        # recovery. The job route independently validates the original values.
+        summary_api_model = ""
     destination = _resolve_destination(data.get("meeting_destination", _MISSING))
 
     # New settings persist independent source switches. Older settings only
@@ -191,7 +229,7 @@ def resolve_meeting_settings(value):
                            resolve_selection(data.get("meeting_system")), hotkey,
                            profile, language, model, destination, input_enabled,
                            output_enabled, auto_transcribe, auto_summary, voice_boost,
-                           follows_dictation)
+                           follows_dictation, summary_provider, summary_api_model)
 
 
 def validate_hotkey_conflicts(settings):

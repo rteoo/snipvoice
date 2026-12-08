@@ -1,7 +1,7 @@
 // A synthetic engine for `npm run dev` in a plain browser. It answers the same
 // methods as source/manager_bridge.py with made-up data and stores nothing.
 import type { Transport } from "./bridge";
-import type { SessionState, SourceChoices, SourceTestResult } from "./types";
+import type { RemoteSummaryProvider, SessionState, SourceChoices, SourceTestResult, SummaryProviderSettings } from "./types";
 
 type Params = Record<string, unknown>;
 
@@ -59,6 +59,12 @@ export class MockTransport implements Transport {
     { id: "semantic-index", name: "Índice da busca semântica", detail: "Trechos das transcrições guardados pela busca semântica removida", size: "12 MB" },
   ];
   private readonly installedModels = new Set(["balanced", "whisper-large-v3", "qwen3.5-2b-q4"]);
+  private readonly summaryProvider: SummaryProviderSettings = {
+    provider: "local",
+    model: "",
+    keys: { openai: false, anthropic: false, gemini: false, openrouter: false },
+    keyStoreAvailable: true,
+  };
   private playing: { id: string; start: number; at: number } | null = null;
   private playbackGeneration = 1;
   private playTimer: number | undefined;
@@ -142,7 +148,15 @@ export class MockTransport implements Transport {
       case "recording.devices":
         return { devices: DEVICES };
       case "recording.start":
-        if (params.consent !== true) return { status: "consent", notice: "Esta reunião está sendo gravada localmente pelo SnipVoice. Confirme que todas as pessoas foram informadas e consentiram antes de gravar." };
+        if (params.consent !== true) {
+          const summaryNotice = this.summaryProvider.provider === "local"
+            ? "O áudio e a transcrição ficam neste dispositivo."
+            : "O áudio fica neste dispositivo. Os resumos enviam o texto da transcrição ao provedor de resumo configurado.";
+          return {
+            status: "consent",
+            notice: `Esta reunião está sendo gravada localmente pelo SnipVoice. ${summaryNotice} Confirme que todas as pessoas foram informadas e consentiram antes de gravar.`,
+          };
+        }
         this.activeSources = params.sources as SourceChoices;
         this.recording = "recording";
         this.started = Date.now();
@@ -213,7 +227,8 @@ export class MockTransport implements Transport {
       }
       case "library.summary": {
         const text = this.summaries.get(String(params.id)) ?? "";
-        return { text, name: text ? "Notas de reunião" : "", profiles: PROFILES, profileId: "meeting_notes", modelReady: true, canSaveAnswers: true, hint: text ? "Resumo salvo. Escolha um formato para gerar outra versão." : "O resumo será gerado automaticamente com os modelos instalados." };
+        const { provider, keys } = this.summaryProvider;
+        return { text, name: text ? "Notas de reunião" : "", profiles: PROFILES, profileId: "meeting_notes", modelReady: true, summaryProvider: provider, summaryReady: provider === "local" || keys[provider], canSaveAnswers: true, hint: text ? "Resumo salvo. Escolha um formato para gerar outra versão." : "O resumo é gerado após a transcrição." };
       }
       case "library.generateSummary":
         return this.job("summary", 1800, () => {
@@ -280,6 +295,30 @@ export class MockTransport implements Transport {
       case "settings.saveRecording":
         this.recordingSettings = { ...this.recordingSettings, values: params.values as typeof this.recordingSettings.values };
         return this.recordingSettings;
+      case "summary.providerSettings":
+        return this.summaryProvider;
+      case "summary.saveProvider": {
+        const provider = params.provider as SummaryProviderSettings["provider"];
+        const model = String(params.model ?? "").trim();
+        if (provider !== "local") {
+          if (!Object.hasOwn(this.summaryProvider.keys, provider)) throw new Error("Escolha um provedor de resumo válido.");
+          if (!model) throw new Error("Informe um identificador de modelo válido.");
+          if (!this.summaryProvider.keys[provider]) throw new Error("Salve uma chave de API para este provedor primeiro.");
+        }
+        this.summaryProvider.provider = provider;
+        this.summaryProvider.model = provider === "local" ? "" : model;
+        return this.summaryProvider;
+      }
+      case "summary.setKey":
+      case "summary.deleteKey": {
+        const provider = params.provider as RemoteSummaryProvider;
+        if (!Object.hasOwn(this.summaryProvider.keys, provider)) throw new Error("Escolha um provedor de resumo válido.");
+        if (method === "summary.setKey" && !/^[!-~]{1,2560}$/.test(String(params.key ?? ""))) {
+          throw new Error("Informe uma chave de API válida.");
+        }
+        this.summaryProvider.keys[provider] = method === "summary.setKey";
+        return this.summaryProvider;
+      }
       case "settings.chooseDestination":
         return { path: "", label: "" };
       case "settings.privacy":

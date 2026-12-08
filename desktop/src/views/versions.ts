@@ -6,6 +6,7 @@ import { tr } from "../i18n";
 import type { SaveResult, VersionItem, VersionView } from "../types";
 import { copyText, type MessageSlot } from "../ui";
 import { summaryBody } from "./summary";
+import { SUMMARY_PROVIDERS } from "./settings-summary-provider";
 
 export class VersionsPanel {
   readonly element = h("details", { class: "card stack-sm versions" });
@@ -122,6 +123,9 @@ export class VersionsPanel {
       save.disabled = this.busy || !view.reviewable || !this.changed();
       nodes.push(
         summaryBody(view.text),
+        view.summaryProvider && view.summaryModel
+          ? h("p", { class: "caption", text: tr("Modelo: {model} · {provider}", { model: view.summaryModel, provider: SUMMARY_PROVIDERS[view.summaryProvider] }) })
+          : null,
         view.sections.length ? h("label", { class: "field" }, h("span", { text: tr("Seção") }), sections) : null,
         view.sections.length ? editor : null,
         view.reviewable ? null : h("p", { class: "caption", text: tr("O resumo legado não aceita revisão por seção; gere um relatório novo.") }),
