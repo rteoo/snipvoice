@@ -169,8 +169,8 @@ table.list th {
 table.list td { height: var(--native-row-height); padding: 0 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 table.list tbody tr:nth-child(2n) { background: var(--table-band); }
 table.list tbody tr:hover { background: var(--color-bg-hover); }
-table.list tbody tr[aria-selected="true"] { background: var(--native-selection); }
-table.list tbody tr[aria-selected="true"] td:first-child { box-shadow: inset 3px 0 var(--color-accent-mark); }
+table.list tbody tr[aria-selected="true"] { background: color-mix(in srgb, var(--native-selection) 90%, var(--color-accent-mark)); }
+table.list tbody tr[aria-selected="true"] .session-title { font-weight: 600; }
 table.list td.num, table.list th.num { text-align: right; }
 table.list tbody tr { cursor: default; }
 table.list tbody tr:focus-visible { outline-offset: -2px; }
