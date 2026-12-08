@@ -83,8 +83,8 @@ Download the [latest published stable release](https://github.com/rteoo/snipvoic
 | Windows x64 | Per-user installer and portable ZIP |
 | macOS 14.4+ ARM64 | Ad-hoc-signed `.app` bundle in a ZIP |
 
-See the [changelog](CHANGELOG.md) for v1.5.0 changes, including separate-track
-transcription and optional API summaries. Set `SNIPVOICE_MANAGER=tk` to use
+See the [changelog](CHANGELOG.md) for the 1.5.1 candidate's Smart dictation,
+standalone Right Ctrl shortcut, and consolidated summary settings. Set `SNIPVOICE_MANAGER=tk` to use
 the classic manager on Windows. macOS uses the classic manager by default.
 
 Releases before 1.0.0 were renumbered into the 0.x series when SnipVoice

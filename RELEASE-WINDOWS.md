@@ -1,6 +1,6 @@
 # Windows release preparation
 
-## Current candidate: v1.5.0
+## Current candidate: v1.5.1
 
 Use the **Desktop bundles** workflow to build the stable candidate with the
 approved native dependencies. Record the exact revision and SHA-256 of each
@@ -20,8 +20,8 @@ Set the clean FFmpeg evidence directory first:
 
 ```powershell
 $env:SNIPVOICE_FFMPEG_COMPLIANCE_DIR = 'C:\path\to\compliance'
-.\prepare-release-windows.ps1 -Tag v1.5.0 -DryRun
-.\prepare-release-windows.ps1 -Tag v1.5.0
+.\prepare-release-windows.ps1 -Tag v1.5.1 -DryRun
+.\prepare-release-windows.ps1 -Tag v1.5.1
 ```
 
 The helper requires matching source/runtime, installer, and bundle-workflow

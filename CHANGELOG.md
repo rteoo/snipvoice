@@ -1,6 +1,12 @@
 # Changelog
 
-## 1.5.0 - Release candidate
+## 1.5.1 - Release candidate
+
+- Smart dictation lets you hold the shortcut and release to transcribe, or tap once to dictate hands-free and tap again to finish. Smart is the default for new configurations. Existing shortcuts and saved recording modes are preserved.
+- Right Ctrl can be bound on its own. Using it with another key, a mouse button, or the scroll wheel leaves ordinary shortcuts available. Cancelled shortcut audio stays ineligible for transcription after a restart.
+- Recording settings now have one place to choose the summary provider and model. Switching back to Local remembers the local model, and saving other recording settings preserves that choice.
+
+## 1.5.0 - 2026-12-08
 
 - Windows has a redesigned manager for dictation, recording, and the Library. It respects saved audio sources from the first recording, reports silent or unavailable inputs, and keeps the recording indicator visible when minimized.
 - Two-source recordings transcribe the microphone and system tracks separately. The Library supports text search, playback, and transcription retry from saved audio. Failed processing preserves the recording for recovery.
