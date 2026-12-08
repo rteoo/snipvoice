@@ -312,6 +312,9 @@ class VoiceHotkeyMonitor:
         self._listener = keyboard.Listener(**kwargs)
         self._listener.start()
 
+    def is_alive(self):
+        return self._listener is not None and self._listener.is_alive()
+
     def stop(self):
         listener = self._listener
         self._listener = None

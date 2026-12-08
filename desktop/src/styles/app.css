@@ -231,6 +231,9 @@ dialog .dialog-actions { display: flex; justify-content: flex-end; gap: var(--na
 
 .library-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 36%) minmax(0, 1fr); border-top: 1px solid var(--native-line); }
 .library-list { display: flex; flex-direction: column; min-height: 0; background: var(--native-content); border-right: 1px solid var(--native-line); }
+.library-search { padding: var(--native-space-2) var(--native-space-3); border-bottom: 1px solid var(--native-line); }
+.library-search input { width: 100%; }
+.detail-pane .empty.stack-sm { justify-items: center; }
 .library-list .table-scroll { flex: 1; }
 .library-list .col-state { width: 44px; padding-right: 0; text-align: center; }
 .library-list td.session { height: auto; padding-block: 7px; }
@@ -372,7 +375,12 @@ pre.licenses { max-height: 50vh; overflow: auto; white-space: pre-wrap; font: va
   .save-bar { flex-wrap: wrap; }
   .player { grid-template-columns: auto minmax(0, 1fr); }
   .player .num { grid-column: 2; }
-  table.history { min-width: 360px; }
+  table.history thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.history tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; padding: 8px 12px; }
+  table.history tbody td { padding: 0; height: auto; white-space: normal; overflow-wrap: anywhere; }
+  table.history td:nth-child(-n+2) { font-size: var(--native-type-caption); }
+  table.history td:first-child { color: var(--native-muted); }
+  table.history td.selectable, table.history td[colspan] { grid-column: 1 / -1; grid-row: 1; }
   table.models { min-width: 620px; }
   table.leftovers { min-width: 420px; }
 }

@@ -104,6 +104,7 @@ export class PrivacySettings {
           "div",
           { class: "check-row" },
           h("label", { class: "check" }, check("privacy-auto", draft.autoTrash, (value) => (draft.autoTrash = value)), h("span", { text: tr("Mover gravações para a lixeira automaticamente após") })),
+          h("label", { class: "sr-only", attrs: { for: "privacy-auto-days" }, text: tr("Dias antes de mover gravações para a lixeira") }),
           days("privacy-auto-days", draft.autoTrashDays, draft.autoTrash, (text) => (draft.autoTrashDays = text)),
           h("span", { text: tr("dias") }),
         ),

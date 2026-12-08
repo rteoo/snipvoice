@@ -203,9 +203,11 @@ def voice_status_presentation(voice):
         label, tone = tr("Aguardando a gravação"), "warning"
     elif snapshot.get("shortcut_editing"):
         label, tone = tr("Atalhos pausados para configurar"), "info"
+    elif snapshot.get("shortcut_problem"):
+        label, tone = tr("O atalho de ditado está indisponível."), "danger"
     elif state == "unavailable" and snapshot.get("load_failed"):
         label, tone = tr("Não foi possível preparar o ditado."), "danger"
-    elif state == "loading":
+    elif state == "loading" or snapshot.get("shortcut_connecting"):
         label, tone = tr("Preparando o ditado…"), "info"
     elif not voice.is_enabled():
         label, tone = tr("Ditado desligado"), "text_muted"
@@ -216,9 +218,15 @@ def voice_status_presentation(voice):
     else:
         label, tone = tr("Ditado indisponível."), "warning"
     detail = ""
-    if state == "unavailable" and snapshot.get("load_failed"):
+    if snapshot.get("shortcut_problem") == macos_permissions.INPUT_MONITORING:
+        detail = tr("Permita o Monitoramento de Entrada para o SnipVoice nos Ajustes do Sistema e reinicie o aplicativo.")
+    elif snapshot.get("shortcut_problem") == macos_permissions.ACCESSIBILITY:
+        detail = tr("Permita a Acessibilidade para o SnipVoice nos Ajustes do Sistema e reinicie o aplicativo.")
+    elif snapshot.get("shortcut_problem"):
+        detail = tr("Tente ativar o atalho novamente.")
+    elif state == "unavailable" and snapshot.get("load_failed"):
         detail = tr("Verifique a conexão e o espaço livre e tente novamente.")
-    elif state == "idle" and voice.is_enabled() and not snapshot.get("meeting_busy") and not snapshot.get("shortcut_editing"):
+    elif state == "idle" and tone == "success":
         hotkey = hotkey_display(voice.settings.hotkey)
         if getattr(voice.settings, "activation_mode", "hold") == "hold":
             detail = tr("Segure {hotkey} para ditar e solte para inserir o texto.", hotkey=hotkey)
@@ -562,7 +570,7 @@ class Snipvoice:
             ),
             DictationActions(
                 voice=self.voice, settings_getter=lambda: dict(self.settings),
-                persist_settings=self._persist_voice_settings, commands_getter=lambda: dict(self.snippets),
+                commands_getter=lambda: dict(self.snippets),
                 save_commands=self._save_commands, reload_commands=self._load_commands,
                 on_changed=self.refresh_tray_menu,
             ),
@@ -1421,7 +1429,7 @@ class Snipvoice:
             self.voice_status_indicator = VoiceStatusIndicator(root, on_open=self._queue_indicator_target)
         host = self._manager_host
         if host:
-            hidden = not host.running
+            hidden = not host.window_visible
         else:
             window = self.manager_window
             hidden = window is None or window.state() in {"withdrawn", "iconic"}
@@ -1679,9 +1687,10 @@ class Snipvoice:
         listbox.configure(yscrollcommand=scrollbar.set)
         listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        replacements = dict(
+        baseline = dict(
             getattr(self.voice.settings, "voice_replacements", {}) or {}
         )
+        replacements = dict(baseline)
 
         def redraw():
             listbox.delete(0, tk.END)
@@ -1747,14 +1756,16 @@ class Snipvoice:
                     parent=dialog,
                 )
                 return
-            if not self._persist_voice_settings({"voice_replacements": checked}):
+            result = self.voice.save_replacements(checked, baseline)
+            if result != "saved":
+                message = (tr("As correções mudaram desde que você abriu o editor. Reabra o editor antes de salvar.")
+                           if result == "conflict" else tr("Não foi possível salvar as correções da transcrição."))
                 messagebox.showerror(
                     tr("Falha ao salvar"),
-                    tr("Não foi possível salvar as correções da transcrição."),
+                    message,
                     parent=dialog,
                 )
                 return
-            self.voice.settings.voice_replacements = checked
             dialog.destroy()
 
         ui_theme.button(actions, tr("Salvar"), save_and_close, "primary",
@@ -2394,9 +2405,8 @@ class Snipvoice:
                 (item for item in visible if item["profile"] == profile),
                 None,
             )
-            if entry is not None and not voice_models.model_is_installed(
-                entry, self.voice.cache_dir
-            ):
+            if (self.voice.is_enabled() and profile != self.voice.settings.profile
+                    and entry is not None and not voice_models.model_is_installed(entry, self.voice.cache_dir)):
                 warning = tr(
                     "Isso vai baixar {size} "
                     "({license}).\n\n{attribution}",
@@ -2594,6 +2604,7 @@ class Snipvoice:
                 checkbox.deselect()
             text, tone = voice_status_presentation(voice)
             status_label.configure(text=text, fg=getattr(ui, tone))
+            refresh_shortcut_action()
             refresh_form()
 
         def on_toggle():
@@ -2627,6 +2638,25 @@ class Snipvoice:
             anchor="w",
         )
         status_label.pack(fill=tk.X, pady=(ui.space_xs, ui.space_lg))
+        def recover_shortcut():
+            problem = self.voice.status_snapshot().get("shortcut_problem")
+            if problem in macos_permissions.PERMISSIONS:
+                macos_permissions.open_settings_pane(problem)
+            else:
+                self._confirm_and_enable_voice()
+
+        shortcut_action = ui_theme.button(main, tr("Tentar novamente"), recover_shortcut, "neutral", resolved=ui)
+
+        def refresh_shortcut_action():
+            problem = self.voice.status_snapshot().get("shortcut_problem")
+            if problem:
+                shortcut_action.configure(text=tr("Abrir Ajustes do Sistema") if problem in macos_permissions.PERMISSIONS
+                                          else tr("Tentar novamente"))
+                shortcut_action.pack(after=status_label, anchor="w", pady=(0, ui.space_md))
+            else:
+                shortcut_action.pack_forget()
+
+        refresh_shortcut_action()
         if on_settings is not None:
             ui_theme.button(main, tr("Configuração do ditado"), on_settings, "neutral",
                             resolved=ui).pack(anchor="w", pady=(0, ui.space_md))

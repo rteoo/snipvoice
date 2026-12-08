@@ -131,6 +131,8 @@ class DictationPresentationTests(unittest.TestCase):
             ("idle", {}, "Ditado pronto", "success"),
             ("idle", {"load_failed": True}, "Ditado pronto", "success"),
             ("idle", {"meeting_busy": True}, "Aguardando a gravação", "warning"),
+            ("idle", {"shortcut_connecting": True}, "Preparando o ditado", "info"),
+            ("unavailable", {"shortcut_problem": "listener"}, "O atalho de ditado está indisponível", "danger"),
         ):
             voice.status_snapshot.return_value = dict(state=state, **flags)
             label, actual_tone = tx.voice_status_presentation(voice)
@@ -1210,6 +1212,7 @@ class ManagerGuiSmokeTests(unittest.TestCase):
         with voice._lock:
             voice.settings.enabled = True
             voice._state = "idle"
+            voice._monitor = mock.Mock(is_alive=mock.Mock(return_value=True))
         built = {}
 
         def build(root):
@@ -1497,9 +1500,9 @@ class ManagerGuiSmokeTests(unittest.TestCase):
         voice.download_profile.assert_called_once_with("balanced")
         voice.enable.assert_not_called()
 
-    def test_voice_replacements_editor_uses_shared_root_and_persists(self):
+    def test_voice_replacements_editor_uses_shared_root_and_submits_loaded_baseline(self):
         voice = _ensure_voice(self.app)
-        voice.settings.voice_replacements = {}
+        voice.settings.voice_replacements = {"snip voice": "SnipVoice"}
 
         def open_and_save(shared_root):
             with mock.patch.object(tx.tk, "Tk", wraps=tx.tk.Tk) as tk_constructor, \
@@ -1516,13 +1519,10 @@ class ManagerGuiSmokeTests(unittest.TestCase):
                 buttons["Salvar"].invoke()
                 return tk_constructor.call_count
 
-        with mock.patch.object(
-            self.app, "_persist_voice_settings", return_value=True
-        ) as persist:
+        with mock.patch.object(voice, "save_replacements", return_value="saved") as save:
             constructor_calls = self._on_gui(open_and_save)
-        persist.assert_called_once_with({"voice_replacements": {"Quen": "Qwen"}})
+        save.assert_called_once_with({"snip voice": "SnipVoice", "Quen": "Qwen"}, {"snip voice": "SnipVoice"})
         self.assertEqual(constructor_calls, 0)
-        self.assertEqual(voice.settings.voice_replacements, {"Quen": "Qwen"})
 
     def _command_editor_widgets(self, shared_root):
         dialog = self.app._show_voice_commands(shared_root)
@@ -1558,7 +1558,7 @@ class ManagerGuiSmokeTests(unittest.TestCase):
 
     def test_mode_selection_is_passed_to_the_controller_off_the_gui_thread(self):
         voice = mock.Mock()
-        voice.is_enabled.return_value = True
+        voice.is_enabled.return_value = False
         voice.settings.profile = "balanced"
         voice.settings.language = "auto"
         voice.settings.hotkey = "ctrl+alt+space"
@@ -1587,10 +1587,12 @@ class ManagerGuiSmokeTests(unittest.TestCase):
                  and widget.cget("text") == "Salvar").invoke()
             return threading.current_thread()
 
-        with mock.patch("voice_models.model_is_installed", return_value=True), \
+        with mock.patch("voice_models.model_is_installed", return_value=False), \
+                mock.patch.object(tx.messagebox, "askokcancel") as confirm_download, \
                 mock.patch.object(self.app, "refresh_tray_menu"):
             gui_thread = self._on_gui(choose_and_save)
             self.assertTrue(applied.wait(2))
+            confirm_download.assert_not_called()
         self.assertNotEqual(threads, [gui_thread])
         self.assertEqual(voice.apply_options.call_args.kwargs["activation_mode"], "toggle")
 
@@ -2199,7 +2201,7 @@ class ManagerGuiSmokeTests(unittest.TestCase):
         self.assertTrue(same_window)
         self.assertEqual((query, selected), ("synthetic query", "synthetic-recording"))
         self.assertTrue(library)
-        self.assertIn("Ditado", titles)
+        self.assertIn("Ditado", [title.partition("\n")[0] for title in titles])
 
 
 def _ensure_voice(app):

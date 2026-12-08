@@ -313,6 +313,10 @@ class MeetingController:
         self._generation = 0
         self._state = "idle"
         self._session_id = None
+        self._recording_settings = None
+        self._recording_endpoints = {}
+        self._recording_error = ""
+        self._recording_attempt = 0
         self._error = ""
         self._started = 0.0
         self._elapsed = 0.0
@@ -559,6 +563,10 @@ class MeetingController:
                 if elapsed >= PLAYBACK_PROGRESS_INTERVAL:
                     self._playback_position = playback_position
             return {"state": self._state, "session_id": self._session_id,
+                    "recording_settings": self._recording_settings,
+                    "recording_endpoints": dict(self._recording_endpoints),
+                    "recording_error": self._recording_error,
+                    "recording_attempt": self._recording_attempt,
                     "error": self._error, "processing": self._processing,
                     "processing_kind": self._processing_kind,
                     "processing_session": self._processing_session,
@@ -685,6 +693,11 @@ class MeetingController:
             title = initial_recording_title(title)
             self._generation += 1
             self._state, self._error = "starting", ""
+            self._session_id = None
+            self._recording_settings = settings
+            self._recording_endpoints.clear()
+            self._recording_error = ""
+            self._recording_attempt = self._generation
             self._source_errors.clear()
             self._capture_health.clear()
             self._no_audio_alerted.clear()
@@ -793,6 +806,9 @@ class MeetingController:
                         self._waveforms[event["track"]].extend(envelope)
                 else:
                     self.store.add_event(session, event)
+                    if event["type"] == "source_changed" and event.get("track") in ("microphone", "system"):
+                        with self._lock:
+                            self._recording_endpoints[event["track"]] = event.get("endpoint_id")
                     if event["type"] == "capture_health" and event.get("track") in ("microphone", "system"):
                         track = event["track"]
                         with self._lock:
@@ -807,14 +823,14 @@ class MeetingController:
                             alert = silent and track not in self._no_audio_alerted
                             if alert:
                                 self._no_audio_alerted.add(track)
-                                self._error = tr(
+                                outage = tr(
                                     "A gravação não está recebendo áudio do {source}. Reconecte o dispositivo; "
                                     "a gravação continua e retoma quando ele voltar.",
                                     source=tr("microfone") if track == "microphone" else tr("sistema"))
                             elif event["state"] == "receiving":
                                 self._no_audio_alerted.discard(track)
                         if alert:
-                            self.notify(self._error)
+                            self.notify(outage)
                     reason = str(event.get("reason", ""))
                     loss = event["type"] == "gap" and _gap_loses_audio(event, reason)
                     if event["type"] == "source_error" or loss:
@@ -896,6 +912,7 @@ class MeetingController:
                         "A gravação foi preservada, mas não foi possível liberar os recursos de áudio. Reinicie o aplicativo.")
             with self._lock:
                 self._error = error or self._error
+                self._recording_error = self._error
                 self._elapsed = max(0.0, time.monotonic() - self._started)
                 self._last_status = final_status
                 self._levels = {"microphone": 0.0, "system": 0.0}

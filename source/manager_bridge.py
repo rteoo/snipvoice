@@ -7,6 +7,7 @@ child's stdin/stdout. Requests run on a small worker pool, never on a
 keyboard or Tk thread; state reaches the window as pushed notifications.
 """
 
+import ctypes
 import json
 import math
 import os
@@ -15,6 +16,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import wintypes
 
 import i18n
 from i18n import tr
@@ -24,6 +26,7 @@ from meeting_gui import (
     PROCESSING_SESSION_STATE,
     SESSION_STATES,
     SOURCE_LABELS,
+    SOURCE_PROSE,
     UNKNOWN_SESSION_STATE,
     LIBRARY_PROCESSING_JOBS,
     active_transcript_revision,
@@ -38,7 +41,7 @@ from meeting_gui import (
     source_health,
     validated_settings,
 )
-from meeting_settings import FOLLOW_DICTATION, dictation_profile
+from meeting_settings import FOLLOW_DICTATION, dictation_profile, resolve_meeting_settings
 from meeting_support import CAPTURE_STATES, processing_job_label, start_blocker
 from meeting_text import format_local_timestamp
 from voice_hotkey import DEFAULT_COMMAND_HOTKEY, DEFAULT_DICTATION_HOTKEY
@@ -257,13 +260,20 @@ def _endpoint_payload(value):
     mode = value.get("mode")
     if mode == "manual":
         endpoint = value.get("endpoint_id")
-        if not isinstance(endpoint, str) or not endpoint or len(endpoint) > 512:
+        if not isinstance(endpoint, str) or not endpoint or len(endpoint) > 1024:
             raise RpcFailure(tr("Atualize e selecione novamente o dispositivo de áudio."), code=INVALID_PARAMS)
         return {"mode": "manual", "endpoint_id": endpoint, "default_role": "multimedia"}
     role = value.get("default_role", "multimedia")
     if mode != "default" or role not in {"multimedia", "communications"}:
         raise RpcFailure(tr("Atualize e selecione novamente o dispositivo de áudio."), code=INVALID_PARAMS)
     return {"mode": "default", "endpoint_id": "", "default_role": role}
+
+
+def _source_choices(settings):
+    return {
+        track: {"enabled": settings.sources in ("both", track), "selection": getattr(settings, track).payload()}
+        for track in ("microphone", "system")
+    }
 
 
 class ManagerApi:
@@ -296,8 +306,6 @@ class ManagerApi:
         self.extensions = list(extensions)
         self._devices = []
         self._devices_lock = threading.Lock()
-        # The snapshot does not carry the running recording's sources.
-        self._recording_sources = None
 
     def methods(self):
         return {
@@ -306,6 +314,7 @@ class ManagerApi:
             "app.setLanguage": self.set_language,
             "app.setAppearance": self.set_appearance,
             "recording.state": lambda _params: self.recording_view(self.meetings.snapshot()),
+            "recording.sources": self.saved_sources,
             "recording.devices": self.devices,
             "recording.start": self.start_recording,
             "recording.stop": lambda _params: {"accepted": bool(self.meetings.stop())},
@@ -370,7 +379,11 @@ class ManagerApi:
         state = snapshot.get("state", "idle")
         blocker = start_blocker(snapshot)
         hold = "" if ready else tr(startup_message or "Preparando privacidade e recuperação local…")
-        sources = self._sources_for(snapshot)
+        settings = snapshot.get("recording_settings")
+        capturing = state in CAPTURE_STATES
+        choices = _source_choices(settings) if settings is not None and capturing else None
+        sources = settings.sources if choices else "both"
+        endpoints = snapshot.get("recording_endpoints") or {}
         now = time.monotonic()
         silent_since = silent_since or {}
         tracks = {}
@@ -380,39 +393,51 @@ class ManagerApi:
             text, tone = source_health(track, snapshot, sources, now - since if since else 0)
             tracks[track] = {
                 "label": tr(SOURCE_LABELS[track]),
+                "endpointId": endpoints.get(track) if capturing else None,
                 "level": meter_value(peak),
                 "reading": meter_decibels(peak),
                 "health": text,
                 "tone": TONES.get(tone, "muted"),
                 "waveform": [round(float(value), 4) for value in list((snapshot.get("waveforms") or {}).get(track, ()))[-360:]],
             }
+        lost_tracks = lost_sources(snapshot)
         lost = [
-            {"track": track, "label": tr(SOURCE_LABELS[track]),
-             "silentFor": int(now - silent_since[track])}
-            for track, _health in lost_sources(snapshot)
+            {"track": track, "label": tr(SOURCE_PROSE[track]),
+             "since": silent_since[track]}
+            for track, _health in lost_tracks
             if track in silent_since and now - silent_since[track] >= LOST_SOURCE_GRACE
         ]
         export = snapshot.get("audio_export") or {}
         playback = snapshot.get("playback") if isinstance(snapshot.get("playback"), dict) else {}
+        error = ("" if lost_tracks else snapshot.get("error")) if capturing else snapshot.get("recording_error")
+        can_start = state == "idle" and not blocker and not hold
+        status = format_recording_status(snapshot, start_held=bool(hold))
+        tone = TONES.get(recording_tone(snapshot, not hold), "muted")
+        if can_start and error:
+            status = tr("A última gravação terminou com um problema")
+            tone = "danger" if snapshot.get("last_status") == "failed" else "warning"
         return {
             "state": state,
-            "status": format_recording_status(snapshot, start_held=bool(hold)),
-            "tone": TONES.get(recording_tone(snapshot, not hold), "muted"),
+            "status": status,
+            "tone": tone,
             "elapsed": format_time(snapshot.get("elapsed")),
-            "capturing": state in CAPTURE_STATES,
+            "capturing": capturing,
             "previewing": bool(snapshot.get("previewing")),
             "processing": bool(snapshot.get("processing")),
             "processingJob": processing_job_label(snapshot),
             "processingSession": snapshot.get("processing_session"),
             "postprocess": snapshot.get("postprocess") or "",
-            "canStart": state == "idle" and not blocker and not hold,
+            "canStart": can_start,
             "startBlocker": blocker,
             "hold": hold,
             "canInterrupt": state in {"idle", "postprocessing"} and bool(processing_job_label(snapshot)),
             "canStop": state in {"starting", "recording", "paused"},
             "canPause": state in {"recording", "paused"},
             "paused": state == "paused",
-            "error": snapshot.get("error") or "",
+            "error": _redact_absolute_paths(str(error or ""))[:MAX_DETAIL_CHARS],
+            "errorSession": snapshot.get("session_id") if not capturing else None,
+            "attempt": snapshot.get("recording_attempt", 0),
+            "activeSources": choices,
             "tracks": tracks,
             "lost": lost,
             "export": ({"percent": export.get("percent"), "label": export.get("label") or "",
@@ -428,12 +453,17 @@ class ManagerApi:
             },
         }
 
-    def _sources_for(self, snapshot):
-        if self._recording_sources:
-            return self._recording_sources
-        health = snapshot.get("capture_health") or {}
-        present = [track for track in ("microphone", "system") if track in health]
-        return present[0] if len(present) == 1 else "both"
+    def saved_sources(self, _params):
+        keys = (
+            "meeting_sources", "meeting_microphone", "meeting_system", "meeting_input_enabled",
+            "meeting_output_enabled", "meeting_microphone_enabled", "meeting_system_enabled",
+        )
+        saved = self.settings_getter()
+        try:
+            settings = resolve_meeting_settings({key: saved[key] for key in keys if key in saved})
+        except ValueError as exc:
+            raise RpcFailure(tr("Confira as fontes e tente de novo."), detail=technical_detail(exc)) from exc
+        return _source_choices(settings)
 
     def devices(self, _params):
         devices = [dict(device) for device in (self.meetings.devices() or ()) if isinstance(device, dict)]
@@ -519,7 +549,6 @@ class ManagerApi:
             raise RpcFailure(tr("Não foi possível iniciar a gravação"),
                              detail=technical_detail(exc)) from exc
         if accepted:
-            self._recording_sources = settings.sources
             return {"status": "started"}
         self.meetings.revoke_recording_consent()
         snapshot = self.meetings.snapshot()
@@ -532,9 +561,12 @@ class ManagerApi:
 
     def preview_sources(self, params):
         settings = self._recording_settings(params)
-        result = self.meetings.preview_sources(settings, seconds=3.0) or {}
-        errors = [tr(SOURCE_LABELS[track]) for track in result.get("errors", ()) if track in SOURCE_LABELS]
-        return {"errors": errors}
+        result = self.meetings.preview_sources(settings, seconds=3.0)
+        return {"tracks": [
+            {"track": track, "state": ("failed" if track in result["errors"] else
+                                     "signal" if result["peaks"][track] >= 0.01 else "silent")}
+            for track in result["enabled"]
+        ]}
 
     # -- Dictation ------------------------------------------------------
 
@@ -597,7 +629,23 @@ class ManagerApi:
         cursor = params.get("cursor")
         if cursor is not None and not isinstance(cursor, (str, int, dict, list)):
             raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
-        page = self.meetings.list_sessions_page(limit=LIBRARY_PAGE_SIZE, cursor=cursor, status="")
+        query = params.get("query", "")
+        if not isinstance(query, str) or len(query) > 512:
+            raise RpcFailure(tr("A busca da biblioteca é inválida."), code=INVALID_PARAMS)
+        query = query.strip()
+        filters = {"query": query} if query else {}
+        cursor_reset = False
+        try:
+            page = self.meetings.list_sessions_page(limit=LIBRARY_PAGE_SIZE, cursor=cursor, status="", **filters)
+        except ValueError as exc:
+            if cursor is None:
+                raise RpcFailure(str(exc), code=INVALID_PARAMS) from exc
+            # Index updates expire keyset cursors. Keep the search and restart at its first page.
+            try:
+                page = self.meetings.list_sessions_page(limit=LIBRARY_PAGE_SIZE, status="", **filters)
+            except ValueError as exc:
+                raise RpcFailure(str(exc), code=INVALID_PARAMS) from exc
+            cursor_reset = True
         snapshot = self.meetings.snapshot()
         items = []
         for item in page.get("items", ()):
@@ -611,7 +659,8 @@ class ManagerApi:
                 "date": format_local_timestamp(item.get("created_at")),
                 "duration": format_time(item.get("duration")),
             })
-        return {"items": items, "nextCursor": page.get("next_cursor")}
+        return {"items": items, "nextCursor": page.get("next_cursor"),
+                "cursorReset": cursor_reset or bool(page.get("cursor_reset"))}
 
     def library_get(self, params):
         session_id = _session_id(params)
@@ -678,6 +727,32 @@ def tauri_manager_requested():
     return os.environ.get(MANAGER_KIND_ENV, "").strip().lower() != "tk"
 
 
+def _windows_manager_visible(pid):
+    """Inspect native top-level windows, including while the webview is suspended."""
+    user32 = ctypes.windll.user32
+    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = (enum_proc, wintypes.LPARAM)
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = (wintypes.HWND,)
+    user32.IsIconic.restype = wintypes.BOOL
+    visible = False
+
+    @enum_proc
+    def visit(hwnd, _param):
+        nonlocal visible
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        visible = owner.value == pid and bool(user32.IsWindowVisible(hwnd)) and not user32.IsIconic(hwnd)
+        return not visible
+
+    user32.EnumWindows(visit, 0)
+    return visible
+
+
 class ManagerHost:
     """Spawn, focus and stop the manager window; push state while it lives."""
 
@@ -700,6 +775,7 @@ class ManagerHost:
         self._pusher = None
         self._wake = threading.Event()
         self._silent_since = {}
+        self._recording_attempt = None
         self._last_recording = None
         self._quitting = False
 
@@ -707,6 +783,16 @@ class ManagerHost:
     def running(self):
         with self._lock:
             return self._endpoint is not None and not self._endpoint.closed
+
+    @property
+    def window_visible(self):
+        with self._lock:
+            if self._endpoint is None or self._endpoint.closed:
+                return False
+            process = self._process
+        if sys.platform == "win32":
+            return _windows_manager_visible(process.pid)
+        return True
 
     def show(self, destination=None, *, settings_section=None):
         """Bring the window forward, starting it first when it is not running.
@@ -825,6 +911,10 @@ class ManagerHost:
                 return
 
     def _track_silence(self, snapshot):
+        attempt = snapshot.get("recording_attempt")
+        if attempt != self._recording_attempt:
+            self._recording_attempt = attempt
+            self._silent_since.clear()
         lost = {track for track, _health in lost_sources(snapshot)}
         now = time.monotonic()
         for track in ("microphone", "system"):

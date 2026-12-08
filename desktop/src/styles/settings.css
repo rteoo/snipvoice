@@ -22,6 +22,17 @@
 .settings-model-categories .btn { white-space: normal; }
 .settings-tabs { scroll-padding-inline: 8px; }
 .settings-tabs .tab:focus-visible { outline-offset: -3px; }
+.settings-section-select { display: none; }
+.settings .segmented [aria-checked="true"] { background: var(--native-selection); color: var(--color-selection-text); border-color: var(--color-accent-mark); }
+
+@media (forced-colors: active) {
+  .settings .segmented [aria-checked="true"] { border-color: Highlight; }
+}
+
+@media (max-width: 540px) {
+  .settings-tabs { display: none; }
+  .settings-section-select { display: block; width: 100%; }
+}
 
 @media (max-width: 760px) {
   .settings-grid { grid-template-columns: minmax(0, 1fr); }

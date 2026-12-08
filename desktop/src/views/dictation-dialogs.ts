@@ -37,30 +37,67 @@ function pairEditor<T>(options: {
     let baseline: T[] = [];
     let items: T[] = [];
     let editing: number | null = null;
-    let saved = false;
+    let phase: "loading" | "unavailable" | "ready" | "saving" = "loading";
+    let deciding = false;
     const status = h("p", { class: "caption", attrs: { role: "status", "aria-live": "polite" } });
     const tbody = h("tbody");
     const first = h("input", { attrs: { type: "text", id: "editor-first", maxlength: 160 } });
     const second = options.multiline ? h("textarea", { attrs: { id: "editor-second", rows: 4 } }) : h("input", { attrs: { type: "text", id: "editor-second" } });
     const apply = button(tr("Aplicar"), () => commit());
-    const remove = button(tr("Remover"), () => void removeSelected(), "quiet");
+    const remove = button(tr("Remover"), () => removeSelected(), "quiet");
+    const add = button(tr("Novo"), () => void select(null), "quiet");
     const save = button(tr("Salvar"), () => void persist(), "primary");
-    const dirty = () => JSON.stringify(items) !== JSON.stringify(baseline);
-    const finish = () => {
+    const cancel = button(tr("Cancelar"), () => void leave());
+    const retry = button(tr("Tentar novamente"), () => void load(), "quiet");
+    const selected = (): [string, string] => editing === null ? ["", ""] : options.read(items[editing] as T);
+    const pending = () => {
+      const [one, two] = selected();
+      return first.value !== one || second.value !== two;
+    };
+    const dirty = () => pending() || JSON.stringify(items) !== JSON.stringify(baseline);
+    const updateControls = () => {
+      const ready = phase === "ready";
+      first.disabled = second.disabled = add.disabled = !ready;
+      apply.disabled = !ready || !pending();
+      remove.disabled = !ready || editing === null;
+      save.disabled = !ready || !dirty();
+      cancel.disabled = phase === "saving";
+      retry.hidden = phase !== "unavailable";
+      tbody.inert = !ready;
+    };
+    const finish = (saved: boolean) => {
       close();
       resolve(saved);
     };
+    const confirmDiscard = async (body: string): Promise<boolean> => {
+      deciding = true;
+      try {
+        return await confirmDialog({ title: tr("Alterações não salvas"), body, confirm: tr("Descartar"), danger: true });
+      } finally {
+        deciding = false;
+      }
+    };
     const leave = async () => {
-      if (dirty() && !(await confirmDialog({ title: tr("Alterações não salvas"), body: tr("Descartar as alterações deste editor?"), confirm: tr("Descartar"), danger: true }))) return;
-      finish();
+      if (phase === "saving" || deciding) return;
+      if (dirty() && !(await confirmDiscard(tr("Descartar as alterações deste editor?")))) return;
+      finish(false);
     };
     const fill = (index: number | null) => {
       editing = index;
-      const [one, two] = index === null ? ["", ""] : options.read(items[index] as T);
+      const [one, two] = selected();
       first.value = one;
       second.value = two;
       tbody.querySelectorAll("tr[data-index]").forEach((row) => row.setAttribute("aria-selected", String(Number(row.getAttribute("data-index")) === index)));
-      remove.disabled = index === null;
+      updateControls();
+    };
+    const select = async (index: number | null) => {
+      if (phase !== "ready" || deciding) return;
+      if (index === null || index !== editing) {
+        if (pending() && !(await confirmDiscard(tr("Descartar as alterações desta linha?")))) return;
+        status.textContent = "";
+        fill(index);
+      }
+      first.focus();
     };
     const render = () => {
       replace(
@@ -69,49 +106,88 @@ function pairEditor<T>(options: {
           ? items.map((item, index) => {
               const [one, two] = options.read(item);
               const row = h("tr", { attrs: { tabindex: 0, "data-index": index, "aria-selected": String(index === editing) } }, h("td", { text: one, attrs: { title: one } }), h("td", { text: two.split(/\s+/).join(" ").slice(0, 120), attrs: { title: two } }));
-              row.addEventListener("click", () => fill(index));
+              row.addEventListener("click", () => void select(index));
               row.addEventListener("keydown", (event) => {
-                if (event.key === "Enter") fill(index);
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  void select(index);
+                }
               });
               return row;
             })
           : [h("tr", {}, h("td", { class: "empty", text: options.empty, attrs: { colspan: 2 } }))]),
       );
-      save.disabled = !dirty();
+      updateControls();
     };
-    const commit = (): boolean => {
+    const withPendingRow = (): T[] | null => {
+      if (!pending()) return items;
       const item = options.make(first.value, second.value);
       const problem = options.check(item, items, editing);
       if (problem) {
         status.textContent = problem;
-        return false;
+        first.focus();
+        return null;
       }
-      if (editing === null) items = [...items, item];
-      else items = items.map((current, index) => (index === editing ? item : current));
-      status.textContent = "";
-      render();
-      fill(null);
-      first.focus();
-      return true;
+      return editing === null ? [...items, item] : items.map((current, index) => (index === editing ? item : current));
     };
-    const removeSelected = async () => {
-      if (editing === null) return;
-      items = items.filter((_item, index) => index !== editing);
-      render();
+    const commit = () => {
+      if (phase !== "ready" || deciding) return;
+      const candidate = withPendingRow();
+      if (!candidate) return;
+      items = candidate;
+      status.textContent = "";
       fill(null);
+      render();
+      first.focus();
+    };
+    const removeSelected = () => {
+      if (phase !== "ready" || deciding || editing === null) return;
+      items = items.filter((_item, index) => index !== editing);
+      status.textContent = "";
+      fill(null);
+      render();
+      first.focus();
     };
     const persist = async () => {
-      // An unapplied form is part of what the person meant to save.
-      if ((first.value.trim() || second.value.trim()) && !commit()) return;
-      save.disabled = true;
+      if (phase !== "ready" || deciding || !dirty()) return;
+      const candidate = withPendingRow();
+      if (!candidate) return;
+      phase = "saving";
+      updateControls();
       status.textContent = tr("Salvando…");
       try {
-        await options.save(items, baseline);
-        saved = true;
-        finish();
+        await options.save(candidate, baseline);
+        finish(true);
       } catch (error) {
+        phase = "ready";
         status.textContent = error instanceof Error ? error.message : String(error);
-        save.disabled = false;
+        updateControls();
+        save.focus();
+      }
+    };
+    for (const field of [first, second]) field.addEventListener("input", () => {
+      status.textContent = "";
+      updateControls();
+    });
+    const load = async () => {
+      phase = "loading";
+      status.textContent = tr("Carregando…");
+      updateControls();
+      try {
+        const loaded = await options.load();
+        if (!dialog.open) return;
+        baseline = loaded;
+        items = [...loaded];
+        phase = "ready";
+        status.textContent = "";
+        render();
+        first.focus();
+      } catch (error) {
+        if (!dialog.open) return;
+        phase = "unavailable";
+        status.textContent = error instanceof Error ? error.message : String(error);
+        updateControls();
+        retry.focus();
       }
     };
     dialog.append(
@@ -119,29 +195,17 @@ function pairEditor<T>(options: {
       h("div", { class: "table-scroll" }, h("table", { class: "list" }, h("thead", {}, h("tr", {}, ...options.columns.map((label) => h("th", { text: label, attrs: { scope: "col" } })))), tbody)),
       h("label", { class: "field" }, h("span", { text: options.columns[0] }), first),
       h("label", { class: "field" }, h("span", { text: options.columns[1] }), second),
-      h("div", { class: "btn-row" }, button(tr("Novo"), () => fill(null), "quiet"), apply, remove),
+      h("div", { class: "btn-row" }, add, apply, remove),
       status,
-      h("div", { class: "dialog-actions" }, button(tr("Cancelar"), () => void leave()), save),
+      h("div", { class: "dialog-actions" }, retry, cancel, save),
     );
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
       void leave();
     });
+    updateControls();
     dialog.showModal();
-    status.textContent = tr("Carregando…");
-    options.load().then(
-      (loaded) => {
-        baseline = loaded;
-        items = [...loaded];
-        status.textContent = "";
-        render();
-        fill(null);
-        first.focus();
-      },
-      (error: unknown) => {
-        status.textContent = error instanceof Error ? error.message : String(error);
-      },
-    );
+    void load();
   });
 }
 
@@ -171,7 +235,7 @@ export function correctionsDialog(bridge: Bridge): Promise<boolean> {
     intro: tr("Corrija termos recorrentes reconhecidos incorretamente."),
     columns: [tr("Texto reconhecido incorretamente:"), tr("Substituir por:")],
     load: async () => (await bridge.call<{ items: Correction[] }>("dictation.corrections")).items,
-    save: async (items) => void (await bridge.call("dictation.saveCorrections", { items })),
+    save: async (items, baseline) => void (await bridge.call("dictation.saveCorrections", { items, baseline })),
     read: (item) => [item.source, item.replacement],
     make: (source, replacement) => ({ source: source.trim(), replacement }),
     check: (item, items, editing) => {

@@ -19,6 +19,7 @@ export class Player {
   private detail: SessionDetail | null = null;
   private playback: RecordingView["playback"] | null = null;
   private generation = -1;
+  private blocked = "";
   private dragging = false;
   private failedGeneration = -1;
   private readonly toggle = button(tr("Reproduzir"), () => void this.togglePlayback(), "primary");
@@ -50,6 +51,8 @@ export class Player {
   show(detail: SessionDetail): void {
     if (detail.id !== this.detail?.id) {
       this.slider.value = "0";
+    }
+    if (detail.id !== this.detail?.id || detail.playable !== this.detail?.playable) {
       this.status.textContent = detail.playable ? tr("Pronto para ouvir.") : tr("Esta gravação ainda não tem áudio final salvo.");
     }
     this.detail = detail;
@@ -59,12 +62,22 @@ export class Player {
   }
 
   /** Apply the engine's playback state, ignoring generations older than one already applied. */
-  update(playback: RecordingView["playback"]): void {
+  update({ playback, state, capturing, processing, processingJob, previewing }: RecordingView): void {
     if (playback.generation < this.generation) return;
+    const ended = this.playing && !playback.active && playback.generation === this.generation && !playback.failed;
+    const wasBlocked = this.blocked;
+    this.blocked = capturing ? tr("Finalize a captura antes de reproduzir uma gravação.")
+      : processing ? tr("Aguarde {job} terminar.", { job: processingJob || tr("o processamento") })
+      : state !== "idle" || previewing ? tr("A reprodução não está disponível durante outra operação.") : "";
     this.generation = playback.generation;
     this.playback = playback;
+    if (ended) this.slider.value = "0";
+    if (this.detail?.playable && (ended || (wasBlocked && !this.blocked))) {
+      this.status.textContent = tr("Pronto para ouvir.");
+    }
     if (playback.failed && playback.sessionId === this.detail?.id && playback.generation !== this.failedGeneration) {
       this.failedGeneration = playback.generation;
+      this.status.textContent = tr("A reprodução falhou.");
       this.messages.fail(tr("A reprodução falhou"), tr("Tente de novo. O áudio final continua salvo."));
     }
     this.sync();
@@ -72,6 +85,7 @@ export class Player {
 
   /** Play from a transcript line's timestamp. */
   async playFrom(seconds: number): Promise<void> {
+    if (this.blocked) return;
     this.slider.value = String(Math.round(seconds));
     await this.play(seconds);
   }
@@ -81,12 +95,13 @@ export class Player {
     if (!detail) return;
     const playing = this.playing;
     this.toggle.textContent = playing ? tr("Parar") : tr("Reproduzir");
-    this.toggle.disabled = !detail.playable;
-    this.slider.disabled = !detail.playable;
+    this.toggle.disabled = !detail.playable || (!playing && !!this.blocked);
+    this.slider.disabled = !detail.playable || !!this.blocked;
     const position = playing ? (this.playback?.position ?? 0) : Number(this.slider.value);
     if (playing && !this.dragging) this.slider.value = String(Math.round(position));
     this.time.textContent = `${clock(position)} / ${clock(this.duration)}`;
     if (playing) this.status.textContent = tr("Reproduzindo {track} · {time}", { track: tr("Áudio final"), time: clock(position) });
+    else if (detail.playable && this.blocked) this.status.textContent = this.blocked;
   }
 
   private async togglePlayback(): Promise<void> {
@@ -105,7 +120,7 @@ export class Player {
 
   private async play(start: number): Promise<void> {
     const detail = this.detail;
-    if (!detail?.playable) return;
+    if (!detail?.playable || this.blocked) return;
     this.status.textContent = tr("Iniciando reprodução…");
     try {
       await this.bridge.call("library.play", { id: detail.id, start });

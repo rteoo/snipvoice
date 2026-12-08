@@ -25,6 +25,7 @@ export class SummaryPanel {
   readonly element = h("div", { class: "section-body stack" });
   private sessionId: string | null = null;
   private view: SummaryView | null = null;
+  private transcriptReady: boolean | null = null;
   private profileId = "";
   private focusText = "";
   private pending: string | null = null;
@@ -36,17 +37,19 @@ export class SummaryPanel {
     private readonly bridge: Bridge,
     private readonly messages: MessageSlot,
     enginePid: number,
+    private readonly openTranscript: () => void,
   ) {
     this.versions = new VersionsPanel(bridge, messages, enginePid);
   }
 
-  show(sessionId: string, view: SummaryView | null): void {
+  show(sessionId: string, view: SummaryView | null, transcriptReady: boolean | null): void {
     if (sessionId !== this.sessionId) {
       this.focusText = "";
       this.profileId = "";
     }
     this.sessionId = sessionId;
     this.view = view;
+    this.transcriptReady = transcriptReady;
     if (view && !view.profiles.some((profile) => profile.id === this.profileId)) this.profileId = view.profileId;
     this.versions.show(sessionId);
     this.render();
@@ -109,7 +112,7 @@ export class SummaryPanel {
     focus.value = this.focusText;
     focus.addEventListener("input", () => (this.focusText = focus.value));
     const generate = button(here ? tr("Gerando…") : view.text ? tr("Gerar outra versão") : tr("Gerar resumo"), () => void this.generate(), view.text ? "neutral" : "primary");
-    generate.disabled = busy || !view.profiles.length;
+    generate.disabled = busy || this.transcriptReady !== true || !view.profiles.length;
     const cancel = here ? button(tr("Cancelar"), () => void this.cancel(), "quiet") : null;
 
     // A running generation keeps its Cancel in view; otherwise the panel stays as the person left it.
@@ -135,8 +138,12 @@ export class SummaryPanel {
         h("p", { class: "caption", text: here ? tr("Gerando {name} localmente… O resumo atual será preservado.", { name: select.selectedOptions[0]?.text ?? "" }) : view.name ? tr("{name} · Versão salva nesta gravação.", { name: view.name }) : view.hint }),
         copy,
       ),
-      view.text ? summaryBody(view.text) : h("p", { class: "empty", text: tr("O resumo aparecerá aqui após o processamento local.") }),
-      setup,
+      view.text ? summaryBody(view.text) : null,
+      this.transcriptReady === false && !here ? h("div", { class: "empty stack-sm" },
+        h("p", { text: tr("Transcreva esta gravação antes de gerar o resumo.") }),
+        button(tr("Abrir transcrição"), this.openTranscript)) : null,
+      this.transcriptReady === true && !view.text ? h("p", { class: "empty", text: tr("O resumo aparecerá aqui após o processamento local.") }) : null,
+      this.transcriptReady === true || here ? setup : null,
       this.versions.element,
     );
   }
@@ -178,7 +185,7 @@ export class SummaryPanel {
 
   private async generate(): Promise<void> {
     const sessionId = this.sessionId;
-    if (!sessionId || this.pending) return;
+    if (!sessionId || this.pending || this.transcriptReady !== true) return;
     const token = ++this.token;
     this.pending = sessionId;
     this.messages.clear();

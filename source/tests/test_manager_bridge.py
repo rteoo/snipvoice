@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 SOURCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, SOURCE_DIR)
@@ -267,6 +268,55 @@ class ManagerApiTests(unittest.TestCase):
         sources["microphone"]["selection"]["endpoint_id"] = "mic-1"
         self.assertEqual(api.start_recording({"title": "", "sources": sources}), {"status": "started"})
 
+    def test_saved_sources_preserve_legacy_switches_and_explicit_overrides(self):
+        saved = {
+            "meeting_sources": "system",
+            "meeting_microphone": {"mode": "manual", "endpoint_id": "mic-1"},
+            "meeting_system": {"mode": "default", "default_role": "communications"},
+        }
+        meetings = FakeMeetings()
+        api = make_api(meetings, settings=saved)
+        choices = api.methods()["recording.sources"]({})
+        self.assertFalse(choices["microphone"]["enabled"])
+        self.assertEqual(choices["microphone"]["selection"]["endpoint_id"], "mic-1")
+        self.assertTrue(choices["system"]["enabled"])
+        self.assertEqual(choices["system"]["selection"]["default_role"], "communications")
+        saved.update(meeting_input_enabled=True, meeting_output_enabled=False)
+        choices = api.saved_sources({})
+        api.devices({})
+        api.start_recording({"sources": choices})
+        active, _title = meetings.started[0]
+        self.assertEqual(active.sources, "microphone")
+        self.assertEqual(active.microphone.endpoint_id, "mic-1")
+        view = api.recording_view({"state": "recording", "recording_settings": active,
+                                   "recording_endpoints": {"microphone": "mic-1"}})
+        self.assertEqual(view["activeSources"], choices)
+        self.assertEqual(view["tracks"]["microphone"]["endpointId"], "mic-1")
+        self.assertEqual(view["tracks"]["system"]["health"], "Não incluído nesta gravação")
+
+    def test_preview_reports_signal_silence_and_source_errors_independently(self):
+        meetings = FakeMeetings()
+        api = make_api(meetings)
+        params = {"sources": default_sources()}
+        for errors, expected in (((), "silent"), (("system",), "failed")):
+            with patch.object(meetings, "preview_sources", create=True, return_value={
+                "enabled": ("microphone", "system"), "peaks": {"microphone": 0.01, "system": 0.0}, "errors": errors,
+            }):
+                self.assertEqual(api.preview_sources(params)["tracks"], [
+                    {"track": "microphone", "state": "signal"}, {"track": "system", "state": expected},
+                ])
+
+    def test_finished_recording_failure_is_kept_separately_from_other_errors(self):
+        view = make_api().recording_view({
+            "state": "idle", "session_id": "recoverable", "last_status": "failed",
+            "recording_error": "Capture failed", "error": "An unrelated operation failed",
+        })
+        self.assertEqual(view["error"], "Capture failed")
+        self.assertEqual(view["errorSession"], "recoverable")
+        self.assertEqual(view["status"], "A última gravação terminou com um problema")
+        self.assertEqual(view["tone"], "danger")
+        self.assertTrue(view["canStart"])
+
     def test_title_and_selection_are_validated(self):
         api = make_api()
         for params in ({"title": "x" * 401, "sources": default_sources()},
@@ -303,8 +353,9 @@ class ManagerApiTests(unittest.TestCase):
         self.assertEqual(fresh["lost"], [])
         lost = make_api().recording_view(snapshot, {"system": now - 65})["lost"]
         self.assertEqual([item["track"] for item in lost], ["system"])
-        self.assertGreaterEqual(lost[0]["silentFor"], 65)
+        self.assertEqual(lost[0]["since"], now - 65)
         view = make_api().recording_view(snapshot, {"system": now - 65})
+        self.assertEqual(view["lost"], lost)
         self.assertEqual(view["tone"], "warning")
         self.assertTrue(view["canStop"])
 
@@ -322,11 +373,27 @@ class ManagerApiTests(unittest.TestCase):
         # The window draws each row's state as an icon keyed by these.
         self.assertEqual([first["state"], second["state"]], ["completed", "processing"])
 
-    def test_search_api_is_absent_and_library_list_ignores_search_parameters(self):
+    def test_library_search_passes_the_normalized_query_to_the_paged_index(self):
         api = make_api()
         self.assertFalse(any(method.startswith("search.") for method in api.methods()))
-        api.library_list({"query": "weekly"})
-        self.assertNotIn("query", api.meetings.page_args)
+        api.library_list({"query": "  weekly  ", "cursor": "c2"})
+        self.assertEqual(api.meetings.page_args["query"], "weekly")
+        self.assertEqual(api.meetings.page_args["cursor"], "c2")
+        for query in (None, ["weekly"], "a" * 513):
+            with self.subTest(query_type=type(query)), self.assertRaises(RpcFailure):
+                api.library_list({"query": query})
+
+    def test_library_search_restarts_an_expired_cursor_under_the_same_query(self):
+        meetings = FakeMeetings()
+        expired = ValueError("The index cursor expired")
+        first_page = {"items": [], "next_cursor": "new-cursor"}
+        with patch.object(meetings, "list_sessions_page", side_effect=[expired, first_page]) as read:
+            page = make_api(meetings).library_list({"query": "weekly", "cursor": "old-cursor"})
+        self.assertEqual(page, {"items": [], "nextCursor": "new-cursor", "cursorReset": True})
+        first, retry = read.call_args_list
+        self.assertEqual(first.kwargs["cursor"], "old-cursor")
+        self.assertIsNone(retry.kwargs.get("cursor"))
+        self.assertEqual(first.kwargs["query"], retry.kwargs["query"])
 
     def test_library_detail_skips_the_event_log_and_keys_its_state(self):
         meetings = FakeMeetings()
@@ -370,6 +437,7 @@ class FakeProcess:
         self.child_reader = os.fdopen(child_in, "rb")
         self.child_writer = os.fdopen(child_out, "wb", buffering=0)
         self.waited = False
+        self.pid = 42
 
     def read_message(self):
         box = []
@@ -436,6 +504,16 @@ class ManagerHostTests(unittest.TestCase):
         self.host.show()
         view = self._next(self.processes[0], "recording.state")["params"]
         self.assertTrue(view["canStart"])
+
+    def test_running_windows_manager_can_be_minimized(self):
+        with patch.object(manager_bridge.sys, "platform", "win32"), \
+                patch.object(manager_bridge, "_windows_manager_visible", side_effect=(False, True)) as visible:
+            self.assertFalse(self.host.window_visible)
+            self.host.show()
+            self.assertTrue(self.host.running)
+            self.assertFalse(self.host.window_visible)
+            self.assertTrue(self.host.window_visible)
+            self.assertEqual([call.args for call in visible.call_args_list], [(42,), (42,)])
 
     def test_tray_can_open_the_dictation_settings_section(self):
         self.assertTrue(self.host.show("settings", settings_section="dictation"))

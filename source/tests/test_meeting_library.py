@@ -142,6 +142,18 @@ class MeetingLibrarySidecarTests(unittest.TestCase):
             self.library.search("bad\x00query")
         self.assertEqual(self.library.index_state, "ready")
 
+    def test_recording_pages_match_titles_and_transcripts_with_or_without_the_index(self):
+        for indexed in (False, True):
+            with self.subTest(indexed=indexed):
+                if indexed:
+                    self.library.reconcile()
+                    self.assertEqual(self.library.index_state, "ready")
+                title = self.library.list_sessions_page(query="Weekly product")
+                transcript = self.library.list_sessions_page(query="próximo marco")
+                self.assertEqual([item["id"] for item in title["items"]], ["fixture-meeting-v1"])
+                self.assertEqual([item["id"] for item in transcript["items"]], ["fixture-meeting-v1"])
+                self.assertEqual(self.library.list_sessions_page(query="no matching recording")["items"], [])
+
     def test_canonical_keyset_cursor_pages_and_expired_filters_reset_explicitly(self):
         shutil.copytree(FIXTURE, self.meetings / "second-meeting")
         first = self.library.list_sessions_page(limit=1)

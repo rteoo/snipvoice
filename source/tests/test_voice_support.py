@@ -580,6 +580,33 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(controller.state, STATE_IDLE)
         self.assertFalse(native_load.call_args.kwargs["allow_download"])
 
+    def test_shortcut_start_failure_and_permission_denial_offer_recovery(self):
+        controller = self.controller
+        controller.settings.enabled = True
+        for denied, expected in (([], "listener"), (["input_monitoring"], "input_monitoring")):
+            controller._state = STATE_IDLE
+            with mock.patch("voice_support.macos_permissions.denied_permissions", return_value=denied), \
+                    mock.patch("voice_support.VoiceHotkeyMonitor") as hotkey:
+                hotkey.return_value.start.side_effect = RuntimeError("synthetic listener error")
+                controller._start_monitor()
+                snapshot = controller.status_snapshot()
+                self.assertEqual((snapshot["state"], snapshot["shortcut_problem"]), (STATE_UNAVAILABLE, expected))
+                self.assertFalse(snapshot["load_failed"])
+                self.assertTrue(snapshot["enabled"])
+                if denied:
+                    hotkey.assert_not_called()
+                else:
+                    hotkey.return_value.stop.assert_called_once()
+        with mock.patch.object(controller._provider, "download_profile"), \
+                mock.patch.object(controller._provider, "prepare"), \
+                mock.patch("voice_support.macos_permissions.check_permissions", return_value={}), \
+                mock.patch("voice_support.VoiceHotkeyMonitor") as hotkey:
+            controller.prepare_dictation()
+            self.assertEqual(controller.status_snapshot()["state"], STATE_IDLE)
+            self.assertIsNone(controller.status_snapshot()["shortcut_problem"])
+            hotkey.return_value.is_alive.return_value = False
+            self.assertEqual(controller.status_snapshot()["shortcut_problem"], "listener")
+
     def test_cancelled_setup_cannot_overwrite_a_reenabled_attempt(self):
         controller = self.controller
         controller.task_runner = runner = mock.Mock()
@@ -2029,6 +2056,28 @@ class ControllerTests(unittest.TestCase):
             self.controller.set_profile("whisper-large-v3")
         self.assertEqual(seen, [STATE_LOADING, STATE_IDLE])
         self.assertEqual(self.controller.settings.profile, "balanced")
+
+    def test_profile_rollback_preserves_corrections_saved_during_loading(self):
+        self._ready()
+        controller = self.controller
+        payloads = []
+        controller._persist_settings = payloads.append
+
+        def save_correction_then_fail(_generation):
+            self.assertEqual(controller.state, STATE_LOADING)
+            self.assertEqual(controller.save_replacements({"quen": "Qwen"}, {}), "saved")
+            raise RuntimeError("new model failed")
+
+        with mock.patch("voice_support.model_is_installed", return_value=True), \
+                mock.patch("voice_support.installed_model_path", return_value="model.gguf"), \
+                mock.patch.object(controller, "_prepare_provider", side_effect=save_correction_then_fail), \
+                mock.patch.object(controller, "_start_monitor"):
+            controller.set_profile("whisper-large-v3")
+
+        self.assertEqual(controller.settings.profile, "balanced")
+        self.assertEqual(controller.settings.voice_replacements, {"quen": "Qwen"})
+        self.assertEqual(payloads[-1]["voice_profile"], "balanced")
+        self.assertEqual(payloads[-1]["voice_replacements"], {"quen": "Qwen"})
 
     def test_profile_switch_emits_unavailable_status_after_terminal_failure(self):
         self._ready()

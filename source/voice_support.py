@@ -10,6 +10,7 @@ import os
 import threading
 import time
 
+import macos_permissions
 from clipboard_support import Clipboard
 from i18n import N_, tr
 from voice_audio import (
@@ -215,6 +216,8 @@ class VoiceController:
         self._form_guard_token = None
         self._partial = ""
         self._monitor = None
+        self._monitor_lock = threading.RLock()
+        self._shortcut_problem = None
         self._hotkey_edit_token = None
         self._hotkey_edit_epoch = 0
         self._hotkey_edit_snapshot = (0, False)
@@ -602,6 +605,18 @@ class VoiceController:
     def set_language(self, language):
         self.apply_options(language=language)
 
+    def save_replacements(self, replacements, expected):
+        """Persist corrections against the editor's snapshot before publishing them."""
+        with self._options_lock:
+            with self._lock:
+                if self.settings.voice_replacements != expected:
+                    return "conflict"
+            if not self._persist_payload({"voice_replacements": replacements}):
+                return "failed"
+            with self._lock:
+                self.settings.voice_replacements = dict(replacements)
+            return "saved"
+
     def apply_options(
         self,
         profile=None,
@@ -731,6 +746,7 @@ class VoiceController:
     def status_snapshot(self):
         """Return one consistent status value for UI callbacks."""
         with self._lock:
+            self._check_listener_locked()
             return {
                 "state": (STATE_LOADING if self._preparation is not None and self.settings.enabled
                           else self._state),
@@ -745,6 +761,8 @@ class VoiceController:
                 "shortcut_editing": self._hotkey_edit_token is not None,
                 "meeting_busy": self._meeting_token is not None,
                 "load_failed": bool(self._load_error),
+                "shortcut_problem": self._shortcut_problem if self.settings.enabled and self._state == STATE_UNAVAILABLE else None,
+                "shortcut_connecting": self._state == STATE_IDLE and self._monitor is None,
                 "download_active": self._model_download_active,
                 "download_profile": self._model_download_profile,
                 "download_done": self._download_done,
@@ -782,6 +800,7 @@ class VoiceController:
             self._preparation = preparation
             self.settings.enabled = True
             self._load_error = None
+            self._shortcut_problem = None
             self._clear_runtime_progress_locked()
         if persist:
             self._persist()
@@ -898,6 +917,7 @@ class VoiceController:
                 generation = self._session_generation
                 self._state = STATE_LOADING
                 self._load_error = None
+                self._shortcut_problem = None
                 self._clear_runtime_progress_locked()
         if blocked_by_download:
             self._notify(
@@ -916,6 +936,7 @@ class VoiceController:
         with self._lock:
             self._disable_requested = True
             self.settings.enabled = False
+            self._shortcut_problem = None
             self._state = STATE_UNAVAILABLE
             if self._preparation is not None:
                 self._preparation[1].set()
@@ -1397,22 +1418,25 @@ class VoiceController:
                 return
         except Exception as exc:
             self._warn(f"Falha ao trocar o perfil de voz; mantendo o anterior: {exc}")
-            rollback_payload = None
-            with self._lock:
-                switch_valid = self._switch_valid_locked(generation)
+            with self._options_lock:
+                with self._lock:
+                    switch_valid = self._switch_valid_locked(generation)
+                    if switch_valid:
+                        # Corrections can be saved while the replacement model is loading.
+                        previous.voice_replacements = dict(self.settings.voice_replacements)
+                        self.settings = previous
+                        rollback_payload = voice_settings_payload(self.settings)
+                        unavailable = False
+                    else:
+                        unavailable = not self.settings.enabled or self._shutdown.is_set()
+                        if unavailable:
+                            self._state = STATE_UNAVAILABLE
                 if switch_valid:
-                    self.settings = previous
-                    rollback_payload = voice_settings_payload(self.settings)
-                    unavailable = False
-                else:
-                    unavailable = not self.settings.enabled or self._shutdown.is_set()
-                    if unavailable:
-                        self._state = STATE_UNAVAILABLE
+                    self._persist_payload(rollback_payload)
             if not switch_valid:
                 if unavailable:
                     self._emit_status()
                 return
-            self._persist_payload(rollback_payload)
             try:
                 if not self._provider.profile_installed(previous.profile):
                     raise VoiceRuntimeError(tr("O modelo anterior não está mais instalado."))
@@ -1433,6 +1457,8 @@ class VoiceController:
                 if emit_status:
                     self._emit_status()
                     return
+                if self._monitor is None:
+                    self._start_monitor()
                 self._emit_status()
                 return
             except Exception:
@@ -2139,6 +2165,10 @@ class VoiceController:
 
     def _idle_unload_loop(self):
         while not self._shutdown.wait(_IDLE_UNLOAD_CHECK_SECONDS):
+            with self._lock:
+                listener_stopped = self._check_listener_locked()
+            if listener_stopped:
+                self._emit_status()
             try:
                 self._release_idle_model()
             except Exception as exc:
@@ -2172,42 +2202,64 @@ class VoiceController:
         # Worker admission still validates the epoch under the state lock.
         return self._hotkey_edit_snapshot
 
+    def _check_listener_locked(self):
+        if (self._state == STATE_IDLE and self._monitor is not None
+                and not self._monitor.is_alive() and self.settings.enabled):
+            self._state = STATE_UNAVAILABLE
+            self._shortcut_problem = "listener"
+            return True
+        return False
+
     def _start_monitor(self):
+        with self._monitor_lock:
+            with self._lock:
+                if (not self.settings.enabled or self._state != STATE_IDLE
+                        or self._meeting_token is not None or self._shutdown.is_set()):
+                    return
+            self._install_monitor()
+        self._emit_status()
+
+    def _install_monitor(self):
         if self._idle_unloader is None:
             self._idle_unloader = threading.Thread(
                 target=self._idle_unload_loop, name="voice-idle-unload", daemon=True,
             )
             self._idle_unloader.start()
         self._stop_monitor()
+        denied = macos_permissions.denied_permissions(macos_permissions.check_permissions())
+        monitor = None
         try:
-            dictation = parse_chord(self.settings.hotkey)
-            command = parse_chord(self.settings.command_hotkey)
-        except ValueError as exc:
-            self._warn(f"Atalho de voz inválido: {exc}")
-            return
-        monitor = VoiceHotkeyMonitor(
-            dictation,
-            command,
-            on_press=self._hotkey_press_from_os,
-            on_release=self._hotkey_release_from_os,
-            on_escape=self._hotkey_escape_from_os,
-            passthrough_state=self.hotkey_edit_state,
-        )
-        try:
+            if denied:
+                raise PermissionError(denied[0])
+            monitor = VoiceHotkeyMonitor(
+                parse_chord(self.settings.hotkey), parse_chord(self.settings.command_hotkey),
+                on_press=self._hotkey_press_from_os, on_release=self._hotkey_release_from_os,
+                on_escape=self._hotkey_escape_from_os, passthrough_state=self.hotkey_edit_state,
+            )
             monitor.start()
         except Exception as exc:
+            if monitor is not None:
+                monitor.stop()
             self._warn(f"Não foi possível observar o atalho de voz: {exc}")
+            with self._lock:
+                if self.settings.enabled and self._state == STATE_IDLE and self._meeting_token is None:
+                    self._state = STATE_UNAVAILABLE
+                    self._shortcut_problem = denied[0] if denied else "listener"
             return
-        self._monitor = monitor
+        with self._lock:
+            self._monitor = monitor
+            self._shortcut_problem = None
 
     def _stop_monitor(self):
-        monitor = self._monitor
-        self._monitor = None
-        with self._hotkey_lock:
-            self._hotkey_events.clear()
-            self._hotkey_overflow = False
-        if monitor is not None:
-            monitor.stop()
+        with self._monitor_lock:
+            with self._lock:
+                monitor = self._monitor
+                self._monitor = None
+            with self._hotkey_lock:
+                self._hotkey_events.clear()
+                self._hotkey_overflow = False
+            if monitor is not None:
+                monitor.stop()
 
     def _start_worker(self, fn, *args, name=None):
         tracked = _TrackedWorker()

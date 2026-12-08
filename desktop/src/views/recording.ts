@@ -1,12 +1,12 @@
 // Gravação: check sources, record, and read the recorder's state.
-import type { Bridge } from "../bridge";
+import { RpcError, type Bridge } from "../bridge";
 import { button, h, replace } from "../dom";
 import { tr } from "../i18n";
-import type { Destination, Device, EndpointSelection, RecordingView, SourceChoice, StartResult, TrackView } from "../types";
+import type { Destination, Device, EndpointSelection, RecordingView, SourceChoice, SourceChoices, SourceTestResult, StartResult, TrackView } from "../types";
 import { confirmDialog, MessageSlot, pageHeader, toneClass, toneText } from "../ui";
 import { ReadinessStrip } from "./readiness";
 
-type Track = "microphone" | "system";
+type Track = keyof SourceChoices;
 const TRACKS: Track[] = ["microphone", "system"];
 
 interface Option {
@@ -20,6 +20,23 @@ function deviceName(device: Device, track: Track): string {
 
 function sameSelection(a: EndpointSelection, b: EndpointSelection): boolean {
   return a.mode === "manual" ? b.mode === "manual" && a.endpoint_id === b.endpoint_id : b.mode === "default" && a.default_role === b.default_role;
+}
+
+function sourceLabel(devices: Device[], track: Track, choice: SourceChoice, endpointId: string | null): string {
+  if (!choice.enabled) return tr("Desativado");
+  const mine = devices.filter((device) => device.kind === track);
+  if (endpointId) {
+    const current = mine.find((device) => device.id === endpointId);
+    return current ? deviceName(current, track) : tr("Dispositivo em uso");
+  }
+  if (choice.selection.mode === "manual") {
+    const selected = mine.find((device) => sameSelection(choice.selection, { mode: "manual", endpoint_id: device.id }));
+    return selected ? deviceName(selected, track) : tr("Dispositivo selecionado indisponível");
+  }
+  const calls = choice.selection.default_role === "communications";
+  const label = calls ? tr("Padrão para chamadas") : tr("Padrão do sistema");
+  const device = mine.find((item) => item[calls ? "communicationsDefault" : "default"] === true);
+  return device ? `${label} · ${deviceName(device, track)}` : label;
 }
 
 /** Mirrors meeting_gui.endpoint_options: defaults first, then devices; a missing pinned device stays visible. */
@@ -70,12 +87,14 @@ export class RecordingPage {
   readonly messages = new MessageSlot();
   private view: RecordingView | null = null;
   private devices: Device[] | null = null;
-  private readonly choices: Record<Track, SourceChoice> = {
-    microphone: { enabled: true, selection: { mode: "default", default_role: "multimedia" } },
-    system: { enabled: true, selection: { mode: "default", default_role: "multimedia" } },
-  };
+  private choices: SourceChoices | null = null;
+  private initialization: Promise<void> | null = null;
+  private statePushes = 0;
+  private deviceRefresh: Promise<void> | null = null;
+  private observedEndpoints = "";
   private readonly title = h("input", { attrs: { type: "text", maxlength: 400, id: "recording-title", autocomplete: "off" } });
   private readonly sourceRows = h("div", { class: "source-grid" });
+  private readonly sourceScope = h("p", { class: "caption" });
   private readonly sourceDetails = h("details", { class: "source-details" });
   private readonly status = h("span", { class: "status-chip" });
   private readonly elapsed = h("span", { class: "recording-clock", attrs: { role: "timer", "aria-label": tr("Duração") } });
@@ -87,10 +106,14 @@ export class RecordingPage {
   private readonly interruptButton = button(tr("Interromper e gravar"), () => void this.interruptAndRecord());
   private readonly blocked = h("p", { class: "caption" });
   private readonly lostSlot = h("div");
+  private readonly lostAlerts = new Map<Track, { key: number; element: HTMLElement }>();
+  private readonly recordingError = new MessageSlot();
+  private errorKey = "";
   private readonly exportProgress = h("progress", { attrs: { max: 100 } });
   private readonly meters = h("div", { class: "source-grid" });
   private readonly waveform = h("canvas", { class: "waveform", attrs: { height: 120, "aria-hidden": "true" } });
   private readonly previewButton = button(tr("Testar fontes"), () => void this.preview());
+  private readonly previewStatus = h("p", { class: "caption", attrs: { role: "status" } });
   private busy = false;
   private previewRunning = false;
   private startAfterInterrupt = false;
@@ -110,8 +133,10 @@ export class RecordingPage {
       h("summary", { text: tr("Título e fontes de áudio") }),
       h("div", { class: "stack-sm" },
         h("label", { class: "field", attrs: { for: "recording-title" } }, h("span", { text: tr("Título da gravação") }), this.title),
+        this.sourceScope,
         this.sourceRows,
-        h("div", { class: "btn-row" }, this.previewButton, button(tr("Atualizar dispositivos"), () => void this.refreshDevices(true), "quiet"))),
+        h("div", { class: "btn-row" }, this.previewButton, button(tr("Atualizar dispositivos"), () => void this.refreshSources(), "quiet")),
+        this.previewStatus),
     );
     this.element = h(
       "section",
@@ -127,8 +152,9 @@ export class RecordingPage {
           h(
             "div",
             { class: "card stack monitor" },
+            this.recordingError.element, this.lostSlot,
             h("div", { class: "monitor-state" }, h("div", { class: "monitor-time" }, this.status, this.elapsed), this.transport),
-            this.blocked, this.exportProgress, this.lostSlot, this.waveform, this.meters,
+            this.blocked, this.exportProgress, this.meters, this.waveform,
             this.sourceDetails,
           ),
           this.readiness.element,
@@ -136,12 +162,14 @@ export class RecordingPage {
       ),
     );
     this.element.querySelector("h1")?.setAttribute("id", "recording-heading");
-    bridge.on<RecordingView>("recording.state", (view) => this.render(view));
+    bridge.on<RecordingView>("recording.state", (view) => {
+      this.statePushes += 1;
+      this.render(view);
+    });
     bridge.on<{ origin: string }>("recording.requestStart", () => void this.start());
     this.readiness.refresh();
-    this.renderSources();
-    void this.refreshDevices(false);
-    void bridge.call<RecordingView>("recording.state").then((view) => this.render(view));
+    void this.initializeSources();
+    void this.refreshState();
   }
 
   get navState(): string {
@@ -151,7 +179,56 @@ export class RecordingPage {
 
   onChange: () => void = () => {};
 
-  private async refreshDevices(announce: boolean): Promise<void> {
+  private async refreshState(): Promise<void> {
+    const version = this.statePushes;
+    try {
+      // The host can keep its last sent state while the page reloads.
+      const view = await this.bridge.call<RecordingView>("recording.state");
+      if (version === this.statePushes) this.render(view);
+    } catch (error) {
+      if (version !== this.statePushes) return;
+      this.messages.fail(tr("Não foi possível ler o estado da gravação"), "", {
+        error, action: { label: tr("Tentar novamente"), run: () => void this.refreshState() },
+      });
+    }
+  }
+
+  private initializeSources(): Promise<void> {
+    if (this.initialization) return this.initialization;
+    this.messages.clear();
+    this.initialization = Promise.all([
+      this.bridge.call<SourceChoices>("recording.sources"),
+      this.refreshDevices(false),
+    ]).then(([choices]) => {
+      this.choices = choices;
+    }).catch((error: unknown) => {
+      this.sourceDetails.open = true;
+      this.messages.fail(tr("Não foi possível carregar as fontes salvas"), "", {
+        error,
+        action: { label: tr("Tentar novamente"), run: () => void this.initializeSources() },
+      });
+    }).finally(() => {
+      this.initialization = null;
+      this.renderSources();
+      this.renderTransport();
+      this.renderMeters();
+    });
+    this.renderTransport();
+    return this.initialization;
+  }
+
+  private async refreshSources(): Promise<void> {
+    if (!this.choices) await this.initializeSources();
+    else await this.refreshDevices(true);
+  }
+
+  private refreshDevices(announce: boolean): Promise<void> {
+    return this.deviceRefresh ??= this.loadDevices(announce).finally(() => {
+      this.deviceRefresh = null;
+    });
+  }
+
+  private async loadDevices(announce: boolean): Promise<void> {
     try {
       const { devices } = await this.bridge.call<{ devices: Device[] }>("recording.devices");
       this.devices = devices;
@@ -161,21 +238,26 @@ export class RecordingPage {
       this.messages.fail(tr("Não foi possível listar os dispositivos"), tr("Confira as fontes e tente de novo."), { error });
     }
     this.renderSources();
+    this.renderMeters();
   }
 
   private renderSources(): void {
-    const capturing = this.view?.capturing ?? false;
+    const choices = this.choices;
+    if (!choices) return;
+    this.sourceScope.textContent = this.view?.capturing
+      ? tr("Alterações nas fontes valem a partir da próxima gravação nesta janela.")
+      : tr("Fontes para a próxima gravação. Ao reabrir a janela, as preferências salvas voltam a valer.");
     const focusId = this.sourceRows.contains(document.activeElement) ? document.activeElement?.id : "";
     replace(
       this.sourceRows,
       ...TRACKS.map((track) => {
-        const choice = this.choices[track];
+        const choice = choices[track];
         const id = `source-${track}`;
         const check = h("input", { attrs: { type: "checkbox", id: `${id}-on` } });
         check.checked = choice.enabled;
-        check.disabled = capturing;
         check.addEventListener("change", () => {
           choice.enabled = check.checked;
+          this.previewStatus.textContent = "";
           this.renderSources();
           this.renderMeters();
         });
@@ -186,15 +268,16 @@ export class RecordingPage {
           node.selected = sameSelection(choice.selection, option.selection);
           select.append(node);
         });
-        select.disabled = capturing || !choice.enabled || this.devices === null;
+        select.disabled = !choice.enabled || this.devices === null;
         select.addEventListener("change", () => {
           const option = options[Number(select.value)];
           if (option) choice.selection = option.selection;
+          this.previewStatus.textContent = "";
           this.renderSources();
           this.renderMeters();
         });
         const [hint, warning] = endpointHint(this.devices, track, choice);
-        if (warning && !capturing) this.sourceDetails.open = true;
+        if (warning && !this.view?.capturing) this.sourceDetails.open = true;
         return h(
           "div",
           { class: "field" },
@@ -207,31 +290,44 @@ export class RecordingPage {
     if (focusId) this.sourceRows.querySelector<HTMLElement>(`#${CSS.escape(focusId)}`)?.focus();
   }
 
-  private sources(): Record<Track, SourceChoice> {
-    return { microphone: { ...this.choices.microphone }, system: { ...this.choices.system } };
+  private reviewSources(track?: Track): void {
+    this.sourceDetails.open = true;
+    const select = track ? this.sourceRows.querySelector<HTMLSelectElement>(`#source-${track}`) : null;
+    if (select && !select.disabled) select.focus();
+    else (this.sourceRows.querySelector<HTMLElement>(track ? `#source-${track}-on` : "input")
+      ?? this.sourceDetails.querySelector("summary"))?.focus();
   }
 
-  async start(consent = false): Promise<void> {
+  async start(): Promise<void> {
     if (this.busy) return;
-    if (!this.choices.microphone.enabled && !this.choices.system.enabled) {
-      this.messages.fail(tr("Revise as configurações da gravação"), tr("Ative pelo menos uma fonte de áudio."), { tone: "warning" });
-      return;
-    }
     this.busy = true;
     this.renderTransport();
     try {
-      const result = await this.bridge.call<StartResult>("recording.start", { title: this.title.value, sources: this.sources(), consent });
-      if (result.status === "consent") {
-        this.busy = false;
-        const accepted = await confirmDialog({ title: tr("Aviso de gravação"), body: result.notice, confirm: tr("Confirmar e iniciar"), selectable: true });
-        if (accepted) return void (await this.start(true));
-        this.messages.say(tr("Gravação cancelada no aviso de consentimento."));
+      // The tray and hotkey can request Start before the saved sources arrive.
+      if (this.initialization) await this.initialization;
+      if (!this.choices) return;
+      const sources = structuredClone(this.choices);
+      if (!sources.microphone.enabled && !sources.system.enabled) {
+        this.messages.fail(tr("Revise as configurações da gravação"), tr("Ative pelo menos uma fonte de áudio."), { tone: "warning" });
+        this.reviewSources();
         return;
+      }
+      const title = this.title.value;
+      const result = await this.bridge.call<StartResult>("recording.start", { title, sources });
+      if (result.status === "consent") {
+        const accepted = await confirmDialog({ title: tr("Aviso de gravação"), body: result.notice, confirm: tr("Confirmar e iniciar"), selectable: true });
+        if (!accepted) {
+          this.messages.say(tr("Gravação cancelada no aviso de consentimento."));
+          return;
+        }
+        await this.bridge.call<StartResult>("recording.start", { title, sources, consent: true });
       }
       this.messages.clear();
       this.title.value = "";
     } catch (error) {
-      this.messages.fail(tr("Gravação não iniciada"), "", { tone: "warning", error });
+      this.messages.fail(tr("Gravação não iniciada"), "", {
+        tone: "warning", error, action: { label: tr("Conferir fontes"), run: () => this.reviewSources() },
+      });
     } finally {
       this.busy = false;
       this.renderTransport();
@@ -268,17 +364,27 @@ export class RecordingPage {
   }
 
   private async preview(): Promise<void> {
+    if (!this.choices || this.previewRunning) return;
+    const sources = structuredClone(this.choices);
     this.previewRunning = true;
-    this.previewButton.disabled = true;
+    this.renderTransport();
+    this.previewStatus.textContent = tr("Testando por 3 segundos. Fale ou reproduza áudio nas fontes escolhidas…");
     try {
-      const { errors } = await this.bridge.call<{ errors: string[] }>("recording.preview", { sources: this.sources() });
-      if (errors.length) this.messages.fail(tr("Teste de fontes com falha"), errors.join(", "), { tone: "warning" });
-      else this.messages.say(tr("Teste de fontes concluído."));
+      const { tracks } = await this.bridge.call<SourceTestResult>("recording.preview", { sources });
+      if (TRACKS.some((track) => this.choices?.[track].enabled !== sources[track].enabled
+        || !sameSelection(this.choices[track].selection, sources[track].selection))) {
+        this.previewStatus.textContent = tr("Fontes alteradas. Teste novamente antes de gravar.");
+        return;
+      }
+      const results = { failed: tr("falhou"), signal: tr("sinal detectado"), silent: tr("sem sinal detectado") };
+      const labels = { microphone: tr("Microfone"), system: tr("Áudio do sistema") };
+      this.previewStatus.textContent = tracks.map(({ track, state }) => `${labels[track]}: ${results[state]}`).join(" · ");
     } catch (error) {
+      this.previewStatus.textContent = "";
       this.messages.fail(tr("Não foi possível testar as fontes"), "", { error });
     } finally {
       this.previewRunning = false;
-      this.previewButton.disabled = Boolean(this.view?.capturing);
+      this.renderTransport();
     }
   }
 
@@ -287,34 +393,25 @@ export class RecordingPage {
     // A job starting or ending, or a capture changing state, changes what is ready.
     if (this.view?.processing !== view.processing || this.view?.state !== view.state) this.readiness.refresh();
     this.view = view;
+    const endpoints = TRACKS.map((track) => view.tracks[track].endpointId ?? "").join("\n");
+    if (!this.deviceRefresh && endpoints !== this.observedEndpoints) {
+      this.observedEndpoints = endpoints;
+      if (TRACKS.some((track) => {
+        const endpoint = view.tracks[track].endpointId;
+        return endpoint && !this.devices?.some((device) => device.kind === track && device.id === endpoint);
+      })) void this.refreshDevices(false);
+    }
     this.status.className = `status-chip ${toneClass(view.tone)}`;
     this.status.textContent = view.status.split(" · ").filter((part) => part !== view.elapsed).join(" · ");
     this.elapsed.textContent = view.elapsed;
     this.title.disabled = view.capturing;
     if (wasCapturing !== view.capturing) this.renderSources();
-    this.previewButton.disabled = view.capturing || view.previewing || this.previewRunning;
     this.renderTransport();
     if (this.startAfterInterrupt && view.canStart) {
       this.startAfterInterrupt = false;
       void this.start();
     }
-    replace(
-      this.lostSlot,
-      ...view.lost.map((lost) =>
-        h(
-          "div",
-          { class: "infobar warning", attrs: { role: "alert" } },
-          h("span", { class: "glyph", text: "⚠", attrs: { "aria-hidden": "true" } }),
-          h(
-            "div",
-            { class: "stack-sm" },
-            h("span", { class: "title-line", text: tr("Sem áudio de {source}", { source: lost.label.toLowerCase() }) }),
-            h("p", { text: tr("A gravação continua e retoma sozinha quando o áudio voltar.") }),
-          ),
-          h("p", { class: "caption", text: tr("Trocar o dispositivo vale a partir da próxima gravação. Para continuar agora, reconecte o dispositivo.") }),
-        ),
-      ),
-    );
+    this.renderAlerts(view);
     this.exportProgress.hidden = !view.export;
     if (view.export) {
       if (view.export.percent === null) this.exportProgress.removeAttribute("value");
@@ -329,16 +426,65 @@ export class RecordingPage {
   private renderTransport(): void {
     const view = this.view;
     this.startButton.hidden = Boolean(view?.canStop);
-    this.startButton.disabled = this.busy || !view?.canStart;
+    this.startButton.disabled = !this.choices || this.busy || this.previewRunning || !view?.canStart;
+    this.previewButton.disabled = !this.choices || this.busy || this.previewRunning || Boolean(view?.capturing || view?.previewing);
     this.chord.hidden = !view?.hotkey;
     this.chord.textContent = view?.hotkey ?? "";
     this.stopButton.hidden = !view?.canStop;
     this.pauseButton.hidden = !view?.canStop || !view.canPause;
     this.pauseButton.textContent = view?.paused ? tr("Retomar") : tr("Pausar");
     this.interruptButton.hidden = !view?.canInterrupt || Boolean(view?.canStop);
-    const reason = view && !view.capturing && !view.canStart ? view.hold || (view.startBlocker ? tr("Aguardando {job}.", { job: view.startBlocker }) : "") : "";
+    const reason = !this.choices && this.initialization ? tr("Carregando as configurações de gravação…")
+      : view && !view.capturing && !view.canStart ? view.hold || (view.startBlocker ? tr("Aguardando {job}.", { job: view.startBlocker }) : "") : "";
     this.blocked.textContent = reason;
     this.blocked.hidden = !reason;
+  }
+
+  private renderAlerts(view: RecordingView): void {
+    for (const [track, alert] of this.lostAlerts) {
+      if (view.lost.some((lost) => lost.track === track && lost.since === alert.key)) continue;
+      alert.element.remove();
+      this.lostAlerts.delete(track);
+    }
+    for (const lost of view.lost) {
+      if (this.lostAlerts.has(lost.track)) continue;
+      const element = h(
+        "div",
+        { class: "infobar warning", attrs: { role: "alert" } },
+        h("span", { class: "glyph", text: "⚠", attrs: { "aria-hidden": "true" } }),
+        h(
+          "div",
+          { class: "stack-sm" },
+          h("span", { class: "title-line", text: tr("Sem áudio {source}", { source: lost.label }) }),
+          h("p", { text: tr("A gravação continua e retoma sozinha quando o áudio voltar.") }),
+          h("p", { class: "caption", text: tr("Trocar o dispositivo vale a partir da próxima gravação. Para continuar agora, reconecte o dispositivo.") }),
+        ),
+        h("div", { class: "actions" }, button(tr("Trocar dispositivo"), () => this.reviewSources(lost.track))),
+      );
+      this.lostAlerts.set(lost.track, { key: lost.since, element });
+      this.lostSlot.append(element);
+    }
+    const key = view.error ? JSON.stringify([view.error, view.errorSession, view.attempt, view.capturing]) : "";
+    if (key === this.errorKey) return;
+    this.errorKey = key;
+    if (!view.error) {
+      this.recordingError.clear();
+      return;
+    }
+    const error = new RpcError(-32000, "", { detail: view.error });
+    const session = view.errorSession;
+    if (view.capturing) {
+      this.recordingError.fail(tr("A gravação encontrou um problema"), tr("A gravação continua. Os detalhes explicam o que aconteceu."), { error, tone: "warning" });
+    } else {
+      this.recordingError.fail(tr("A última gravação terminou com um problema"), session
+        ? tr("Confira na Biblioteca o que foi preservado.")
+        : tr("Verifique as fontes de áudio e tente novamente."), {
+        error,
+        action: session
+          ? { label: tr("Abrir Biblioteca"), run: () => this.onNavigate("library", { recordingId: session }) }
+          : { label: tr("Conferir fontes"), run: () => this.reviewSources() },
+      });
+    }
   }
 
   private renderMeters(): void {
@@ -350,16 +496,16 @@ export class RecordingPage {
   private meter(source: Track, track: TrackView, monitoring: boolean): HTMLElement {
     const fill = h("div", { class: "meter-fill" });
     fill.style.width = `${Math.round(track.level * 100)}%`;
-    const choice = this.choices[source];
-    const selection = choice.selection;
-    const sourceLabel = !choice.enabled ? tr("Desativado")
-      : selection.mode === "manual" ? this.devices?.find((device) => device.id === selection.endpoint_id)?.name ?? tr("Dispositivo selecionado indisponível")
-      : selection.default_role === "communications" ? tr("Padrão para chamadas") : tr("Padrão do sistema");
+    const choice = (this.view?.activeSources ?? this.choices)?.[source];
+    const label = choice ? sourceLabel(this.devices ?? [], source, choice, track.endpointId)
+      : this.initialization ? tr("Carregando fontes…") : tr("Fonte indisponível");
+    const percent = Math.round(track.level * 100);
     return h(
       "div",
       { class: "meter", attrs: { "data-source": source } },
-      h("div", { class: "btn-row meter-head" }, h("span", { text: track.label }), h("span", { class: "caption", text: monitoring ? track.reading : sourceLabel })),
-      h("div", { class: "meter-track", attrs: { role: "meter", "aria-label": track.label, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(track.level * 100) } }, fill),
+      h("div", { class: "btn-row meter-head" }, h("span", { text: track.label }), monitoring && choice?.enabled ? h("span", { class: "caption", text: track.reading }) : null),
+      h("small", { class: "caption", text: label }),
+      h("div", { class: "meter-track", attrs: { role: "meter", "aria-label": track.label, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": percent } }, fill),
       monitoring && track.health ? h("small", { class: `caption ${toneText(track.tone)}`, text: track.health }) : null,
     );
   }
