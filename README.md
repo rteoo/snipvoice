@@ -15,8 +15,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
 </p>
 
-Hold a shortcut, speak, and release, or choose handsfree Start / Stop and press
-the shortcut once to start and again to stop. SnipVoice transcribes with an installed
+Hold the dictation shortcut while speaking and release it to transcribe, or tap
+once to start hands-free and press again to finish. SnipVoice transcribes with an installed
 local model and inserts the result at the cursor target captured when recording
 started. It can also record meetings from the microphone, speaker output, or
 both, while keeping capture recoverable until the final MP3 is verified.
@@ -27,7 +27,7 @@ recordings, shortcuts, process identity, and installers.
 
 ## Highlights
 
-- Local dictation with Hold to talk or handsfree Start / Stop, configurable shortcuts, and languages.
+- Local dictation with Smart, Hold to talk, and hands-free modes, configurable shortcuts, and languages.
 - Brazilian Portuguese (default) or US English interface, switchable in **Configurações > Geral > Idioma** without restarting.
 - System-aware light and dark appearance, with explicit Light/Dark overrides.
 - Separate microphone and selected speaker-output recording on Windows and macOS.
@@ -151,10 +151,11 @@ The default dictation shortcut is `ctrl+alt+space`. SnipVoice captures the targe
 before opening the microphone, keeps capture and inference off the keyboard
 listener, and restores the target only after transcription completes.
 
-In **Dictation**, choose **Hold to talk** (the default) or **Start / Stop
-(Handsfree)**, then **Save and use**. Handsfree starts recording on one shortcut
-press and transcribes on the next press; releasing the keys keeps recording.
-The mode applies to both voice shortcuts. **Esc** cancels either mode.
+**Smart** is the default for new configurations. Hold the shortcut for at least
+300 ms and release to transcribe, or tap it to keep recording hands-free and
+press it again to finish. **Esc** cancels. Existing saved Hold to talk and
+Start / Stop modes are preserved. To use **Right Ctrl** alone, open the dictation
+shortcut field, press and release the right-hand Ctrl key, then save.
 
 Optional spoken commands use `ctrl+alt+shift+space`. Open **Dictation → Voice
 Commands → Configure commands…** to add, edit, or remove spoken phrases and

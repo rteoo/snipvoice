@@ -5,8 +5,8 @@ import unittest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from voice_settings import (
-    ACTIVATION_HOLD,
-    ACTIVATION_TOGGLE,
+    ACTIVATION_MODES,
+    ACTIVATION_SMART,
     resolve_voice_settings,
     voice_settings_payload,
 )
@@ -21,21 +21,21 @@ class VoiceSettingsTests(unittest.TestCase):
         self.assertEqual(settings.hotkey, "ctrl+alt+space")
         self.assertEqual(settings.command_hotkey, "ctrl+alt+shift+space")
         self.assertEqual(settings.voice_replacements, {})
-        self.assertEqual(settings.activation_mode, ACTIVATION_HOLD)
+        self.assertEqual(settings.activation_mode, ACTIVATION_SMART)
 
     def test_activation_modes_survive_a_settings_round_trip(self):
-        for mode in (ACTIVATION_HOLD, ACTIVATION_TOGGLE):
+        for mode in ACTIVATION_MODES:
             with self.subTest(mode=mode):
                 settings = resolve_voice_settings({"voice_activation_mode": mode})
                 restored = resolve_voice_settings(voice_settings_payload(settings))
                 self.assertEqual(restored.activation_mode, mode)
 
-    def test_invalid_activation_modes_keep_hold_to_talk(self):
+    def test_invalid_activation_modes_fall_back_to_smart(self):
         for mode in (None, True, [], {}, "handsfree", ""):
             with self.subTest(mode=mode):
                 notes = []
                 settings = resolve_voice_settings({"voice_activation_mode": mode}, warnings=notes)
-                self.assertEqual(settings.activation_mode, ACTIVATION_HOLD)
+                self.assertEqual(settings.activation_mode, ACTIVATION_SMART)
                 self.assertTrue(any("voice_activation_mode" in note for note in notes))
 
     def test_warnings_for_bad_values(self):

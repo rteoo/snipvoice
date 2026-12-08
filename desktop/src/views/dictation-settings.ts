@@ -25,7 +25,16 @@ export function chordFromEvent(event: KeyboardEvent): string | null {
   return [...modifiers, key].join("+");
 }
 
-export const chordLabel = (spec: string): string => spec.split("+").filter(Boolean).map((part) => part[0]?.toUpperCase() + part.slice(1)).join(" + ");
+export const chordLabel = (spec: string): string => spec === "ctrl_r" ? tr("Ctrl direito")
+  : spec.split("+").filter(Boolean).map((part) => part[0]?.toUpperCase() + part.slice(1)).join(" + ");
+
+const shortcutHint = () => tr("Selecione o campo e pressione o atalho. Para o Ctrl direito sozinho, pressione e solte. Tab avança e Esc sai do campo.");
+
+function modeHelp(mode: DictationValues["activationMode"]): string {
+  if (mode === "hold") return tr("Segure o atalho para falar e solte para concluir. Esc cancela.");
+  if (mode === "toggle") return tr("Pressione o mesmo atalho para iniciar e parar. Esc cancela.");
+  return tr("Toque rápido para iniciar ou parar. Segure para falar e solte para concluir. Esc cancela.");
+}
 
 export class DictationSettings {
   readonly element = h("div", { class: "stack settings-grid settings-dictation" });
@@ -86,9 +95,15 @@ export class DictationSettings {
       this.renderBar();
     });
     const modes = h("div", { class: "segmented", attrs: { id: "dictation-mode", role: "radiogroup", "aria-label": tr("Modo de gravação:") } });
-    const selectMode = settingsRadio(modes, [["hold", tr("Segure para falar")], ["toggle", tr("Iniciar / Parar (mãos livres)")]], (value) => {
+    const modeDescription = h("p", { class: "caption", text: modeHelp(draft.activationMode) });
+    const selectMode = settingsRadio(modes, [
+      ["smart", tr("Inteligente")],
+      ["hold", tr("Segure para falar")],
+      ["toggle", tr("Iniciar / Parar (mãos livres)")],
+    ], (value) => {
       draft.activationMode = value;
       selectMode(value);
+      modeDescription.textContent = modeHelp(value);
       this.renderBar();
     });
     selectMode(draft.activationMode);
@@ -115,9 +130,9 @@ export class DictationSettings {
         h("h2", { text: tr("Atalhos") }),
         this.shortcutField("dictation-hotkey", tr("Ditado:"), "hotkey"),
         this.shortcutField("dictation-command-hotkey", tr("Comando por voz:"), "commandHotkey"),
-        h("p", { class: "caption", attrs: { role: "status", id: "dictation-shortcut-status" }, text: this.shortcutNote || tr("Selecione o campo e pressione o atalho. Tab avança; Esc sai do campo.") }),
+        h("p", { class: "caption", attrs: { role: "status", id: "dictation-shortcut-status" }, text: this.shortcutNote || shortcutHint() }),
         h("div", { class: "field" }, h("span", { text: tr("Modo de gravação:") }), modes),
-        h("p", { class: "caption", text: tr("Mãos livres: pressione o atalho para iniciar e novamente para parar. Vale para os dois atalhos. Esc cancela.") }),
+        modeDescription,
       ),
       h(
         "section",
@@ -144,13 +159,21 @@ export class DictationSettings {
     if (active instanceof HTMLInputElement && this.element.contains(active) && active.hasAttribute("data-shortcut-capture")) active.blur();
   }
 
-  /** A field that records the next chord pressed; global hotkeys pause while it has focus. */
+  /** Record a chord on press or standalone Right Ctrl on release while global shortcuts are paused. */
   private shortcutField(id: string, label: string, field: "hotkey" | "commandHotkey"): HTMLElement {
     const draft = this.draft;
     const input = h("input", { attrs: { id, type: "text", readonly: "", autocomplete: "off", "data-shortcut-capture": true, "aria-describedby": "dictation-shortcut-status" } });
     input.value = draft ? chordLabel(draft[field]) : "";
     let ready = false;
     let focusVersion = 0;
+    const pressed = new Set<string>();
+    let rightCtrlOnly = false;
+    const capture = (chord: string) => {
+      if (!this.draft) return;
+      this.draft[field] = chord;
+      input.value = chordLabel(chord);
+      this.renderBar();
+    };
     input.addEventListener("focus", () => {
       const version = ++focusVersion;
       this.shortcutEdits = this.shortcutEdits.then(async () => {
@@ -164,23 +187,39 @@ export class DictationSettings {
     input.addEventListener("blur", () => {
       focusVersion++;
       ready = false;
+      pressed.clear();
+      rightCtrlOnly = false;
       this.note("");
       // A failure here would leave the global shortcuts paused, so it must show.
       this.shortcutEdits = this.shortcutEdits.then(async () => { await this.bridge.call("dictation.endShortcutEdit"); }).catch((error: unknown) =>
         this.messages.fail(tr("Os atalhos globais podem continuar pausados"), tr("Feche e abra a janela para retomá-los."), { error }));
     });
     input.addEventListener("keydown", (event) => {
+      if (event.code !== "ControlRight") rightCtrlOnly = false;
       if (event.key === "Tab") return;
       event.preventDefault();
       event.stopPropagation();
       if (event.key === "Escape") return input.blur();
-      if (!ready || !this.draft) return;
+      const key = event.code || event.key;
+      if (key === "ControlRight") {
+        if (!event.repeat && !pressed.has(key)) {
+          rightCtrlOnly = ready && !pressed.size && !event.altKey && !event.shiftKey && !event.metaKey;
+        }
+        pressed.add(key);
+        return;
+      }
+      pressed.add(key);
+      if (!ready) return;
       const chord = chordFromEvent(event);
       if (!chord) return;
-      if (!chord.includes("+")) return this.note(tr("Pressione um modificador e uma tecla para definir o atalho."));
-      this.draft[field] = chord;
-      input.value = chordLabel(chord);
-      this.renderBar();
+      if (!chord.includes("+")) return this.note(tr("Pressione e solte o Ctrl direito ou use uma combinação de modificador e tecla."));
+      capture(chord);
+    });
+    input.addEventListener("keyup", (event) => {
+      pressed.delete(event.code || event.key);
+      const captureRightCtrl = rightCtrlOnly && event.code === "ControlRight" && !event.ctrlKey;
+      rightCtrlOnly = false;
+      if (ready && captureRightCtrl) capture("ctrl_r");
     });
     return h("label", { class: "field" }, h("span", { text: label }), input);
   }
@@ -188,7 +227,7 @@ export class DictationSettings {
   private note(text: string): void {
     this.shortcutNote = text;
     const status = this.element.querySelector<HTMLElement>(".card [role=status]");
-    if (status) status.textContent = text || tr("Selecione o campo e pressione o atalho. Tab avança; Esc sai do campo.");
+    if (status) status.textContent = text || shortcutHint();
   }
 
   private renderBar(): void {

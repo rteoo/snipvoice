@@ -49,7 +49,12 @@ from voice_models import (
 )
 from voice_provider import create_provider
 from voice_runtime import VoiceRuntimeError
-from voice_settings import ACTIVATION_TOGGLE, resolve_voice_settings, voice_settings_payload
+from voice_settings import (
+    ACTIVATION_SMART,
+    ACTIVATION_TOGGLE,
+    resolve_voice_settings,
+    voice_settings_payload,
+)
 from voice_text_support import VoiceTextReplacements
 
 
@@ -73,6 +78,7 @@ _IDLE_UNLOAD_CHECK_SECONDS = 30.0
 # ceiling: 64 pending shortcut events. A flooded queue cancels the gesture
 # instead of creating unbounded threads or losing a release silently.
 HOTKEY_QUEUE_LIMIT = 64
+SMART_HOLD_NS = 300_000_000
 
 
 class _TrackedWorker:
@@ -200,6 +206,8 @@ class VoiceController:
         self._cancel = threading.Event()
         self._shutdown = threading.Event()
         self._active_mode = None
+        # (physical press time, whether this solo press is a pending stop).
+        self._hotkey_gesture = None
         self._active_target = None
         self._session_form_apply = None
         self._session_form_apply_guarded = None
@@ -377,6 +385,7 @@ class VoiceController:
         self._startup_generation = None
         self._session_generation += 1
         self._active_mode = None
+        self._hotkey_gesture = None
         self._active_target = None
         self._session_form_apply = None
         self._session_form_apply_guarded = None
@@ -984,9 +993,11 @@ class VoiceController:
     def set_profile(self, profile):
         self.apply_options(profile=profile)
 
-    def handle_hotkey_press(self, mode, *, _hotkey_epoch=None):
+    def handle_hotkey_press(self, mode, event_ns=None, standalone=False, *, _hotkey_epoch=None):
         if self._shutdown.is_set():
             return False
+        if event_ns is None:
+            event_ns = time.monotonic_ns()
         if mode not in (MODE_DICTATION, MODE_COMMAND):
             mode = MODE_DICTATION
         stop_generation = None
@@ -1000,11 +1011,20 @@ class VoiceController:
                 or not self.settings.enabled
             ):
                 return False
-            if (
-                self.settings.activation_mode == ACTIVATION_TOGGLE
-                and self._active_mode == mode
-                and (self._state == STATE_RECORDING or self._capture_starting)
-            ):
+            activation = self.settings.activation_mode
+            if self._hotkey_capture_matches_locked(mode, _hotkey_epoch):
+                can_stop = activation == ACTIVATION_TOGGLE or (
+                    activation == ACTIVATION_SMART and self._hotkey_gesture is None
+                )
+                if not can_stop:
+                    return False
+                if standalone:
+                    if self._hotkey_gesture is not None:
+                        return False
+                    # A solo modifier can still become an ordinary shortcut.
+                    # Commit the stop only when it is released on its own.
+                    self._hotkey_gesture = (event_ns, True)
+                    return True
                 stop_generation = self._session_generation
             else:
                 if self._state != STATE_IDLE or self._capture_starting:
@@ -1018,6 +1038,7 @@ class VoiceController:
                 self._capture_starting = True
                 self._startup_generation = generation
                 self._active_mode = mode
+                self._hotkey_gesture = (event_ns, False)
                 self._last_model_use = time.monotonic()
         if stop_generation is not None:
             return self._stop_hotkey_capture(mode, stop_generation, _hotkey_epoch=_hotkey_epoch)
@@ -1175,40 +1196,71 @@ class VoiceController:
             )
         return True
 
-    def handle_hotkey_release(self, mode, *, _hotkey_epoch=None):
+    def handle_hotkey_release(self, mode, event_ns=None, *, _hotkey_epoch=None):
+        if event_ns is None:
+            event_ns = time.monotonic_ns()
         with self._lock:
-            if self.settings.activation_mode == ACTIVATION_TOGGLE:
+            if not self._hotkey_capture_matches_locked(mode, _hotkey_epoch):
                 return False
-        return self._stop_hotkey_capture(mode, _hotkey_epoch=_hotkey_epoch)
+            gesture = self._hotkey_gesture
+            if gesture is None or event_ns < gesture[0]:
+                return False
+            pressed_ns, stop_on_release = gesture
+            self._hotkey_gesture = None
+            activation = self.settings.activation_mode
+            if not stop_on_release and (
+                activation == ACTIVATION_TOGGLE or (
+                    activation == ACTIVATION_SMART and event_ns - pressed_ns < SMART_HOLD_NS
+                )
+            ):
+                return False
+            generation = self._session_generation
+        return self._stop_hotkey_capture(mode, generation, _hotkey_epoch=_hotkey_epoch)
+
+    def _interrupt_hotkey(self, mode, *, _hotkey_epoch):
+        """Discard an interrupted solo press or withdraw its pending stop."""
+        with self._lock:
+            if not self._hotkey_capture_matches_locked(mode, _hotkey_epoch):
+                return False
+            gesture = self._hotkey_gesture
+            if gesture is None:
+                return False
+            self._hotkey_gesture = None
+            _, stop_on_release = gesture
+            if stop_on_release:
+                return False
+            generation = self._session_generation
+        return self.cancel(_hotkey_epoch=_hotkey_epoch, _expected_generation=generation, _discard_capture=True)
+
+    def _hotkey_capture_matches_locked(self, mode, epoch):
+        return (
+            not self._disable_requested
+            and not self._shutdown.is_set()
+            and self.settings.enabled
+            and (epoch is None or (epoch == self._hotkey_edit_epoch and self._hotkey_edit_token is None))
+            and mode == self._active_mode
+            and (self._state == STATE_RECORDING or self._capture_starting)
+        )
 
     def _stop_hotkey_capture(self, mode, expected_generation=None, *, _hotkey_epoch=None):
         """Finish the matching session without letting a stale stop affect its successor."""
-        if self._shutdown.is_set():
-            return False
         with self._lock:
             if (
-                self._disable_requested
-                or _hotkey_epoch is not None and (_hotkey_epoch != self._hotkey_edit_epoch
-                                                 or self._hotkey_edit_token is not None)
-                or not self.settings.enabled
-                or mode != self._active_mode
+                not self._hotkey_capture_matches_locked(mode, _hotkey_epoch)
                 or (expected_generation is not None
                     and expected_generation != self._session_generation)
             ):
                 return False
+            generation = self._session_generation
             starting = self._capture_starting
-            if not starting and self._state != STATE_RECORDING:
-                return False
-            if starting:
-                generation = None
-            else:
-                generation = self._session_generation
+            if not starting:
                 capture = self._capture
                 self._capture = None
                 recording = self._history_recording
+                self._hotkey_gesture = None
                 self._state = STATE_TRANSCRIBING
         if starting:
-            self.cancel(_hotkey_epoch=_hotkey_epoch)
+            self.cancel(_hotkey_epoch=_hotkey_epoch, _expected_generation=generation)
             return True
         self._emit_status()
         self._start_worker(
@@ -1220,10 +1272,12 @@ class VoiceController:
         )
         return True
 
-    def cancel(self, *, _hotkey_epoch=None):
+    def cancel(self, *, _hotkey_epoch=None, _expected_generation=None, _discard_capture=False):
         with self._lock:
             if self._disable_requested or self._shutdown.is_set():
                 return False if _hotkey_epoch is not None else None
+            if _expected_generation is not None and _expected_generation != self._session_generation:
+                return False
             if _hotkey_epoch is not None:
                 if (_hotkey_epoch != self._hotkey_edit_epoch
                         or self._hotkey_edit_token is not None or self._hotkey_cancel_pending):
@@ -1232,7 +1286,7 @@ class VoiceController:
                 # new edit or session may enter while a queued Escape unwinds.
                 self._hotkey_cancel_pending = True
         try:
-            self._cancel_session_locked(reason="cancel")
+            self._cancel_session_locked(reason="shortcut-interrupted" if _discard_capture else "cancel")
         finally:
             if _hotkey_epoch is not None:
                 with self._lock:
@@ -1242,10 +1296,12 @@ class VoiceController:
 
     def _cancel_session_locked(self, reason):
         self._cancel.set()
-        try:
-            self._provider.cancel()
-        except Exception:
-            pass
+        discard_capture = reason == "shortcut-interrupted"
+        if not discard_capture or self.settings.profile == PROFILE_STREAMING:
+            try:
+                self._provider.cancel()
+            except Exception:
+                pass
         capture = None
         recording = None
         starting_recording = None
@@ -1282,6 +1338,7 @@ class VoiceController:
                 self._retry_record_id = None
                 self._retry_generation = None
                 self._active_mode = None
+                self._hotkey_gesture = None
                 self._active_target = None
                 self._session_form_apply = None
                 self._session_form_apply_guarded = None
@@ -1313,14 +1370,14 @@ class VoiceController:
                 capture.stop()
             except Exception:
                 pass
-        if recording is not None:
+        for session_recording in (recording, starting_recording if starting_recording is not recording else None):
+            if session_recording is None:
+                continue
             try:
-                recording.close_as(STATUS_CANCELLED)
-            except Exception as exc:
-                self._warn(f"Não foi possível encerrar o histórico de voz: {exc}")
-        if starting_recording is not None and starting_recording is not recording:
-            try:
-                starting_recording.close_as(STATUS_CANCELLED)
+                if discard_capture:
+                    session_recording.discard()
+                else:
+                    session_recording.close_as(STATUS_CANCELLED)
             except Exception as exc:
                 self._warn(f"Não foi possível encerrar o histórico de voz: {exc}")
         self._emit_status()
@@ -1846,6 +1903,7 @@ class VoiceController:
             return False
         self.last_outcome = outcome
         self._active_mode = None
+        self._hotkey_gesture = None
         self._active_target = None
         self._session_form_apply = None
         self._session_form_apply_guarded = None
@@ -2231,9 +2289,13 @@ class VoiceController:
         try:
             if denied:
                 raise PermissionError(denied[0])
+            dictation = parse_chord(self.settings.hotkey)
+            command = parse_chord(self.settings.command_hotkey)
+            chords = {MODE_DICTATION: dictation, MODE_COMMAND: command}
             monitor = VoiceHotkeyMonitor(
-                parse_chord(self.settings.hotkey), parse_chord(self.settings.command_hotkey),
-                on_press=self._hotkey_press_from_os, on_release=self._hotkey_release_from_os,
+                dictation, command,
+                on_press=lambda mode: self._hotkey_press_from_os(mode, standalone=chords[mode].is_standalone),
+                on_release=self._hotkey_release_from_os, on_cancel=self._hotkey_cancel_from_os,
                 on_escape=self._hotkey_escape_from_os, passthrough_state=self.hotkey_edit_state,
             )
             monitor.start()
@@ -2385,11 +2447,14 @@ class VoiceController:
             daemon=True,
         ).start()
 
-    def _hotkey_press_from_os(self, mode):
-        self._enqueue_hotkey(self.handle_hotkey_press, mode)
+    def _hotkey_press_from_os(self, mode, *, standalone=False):
+        self._enqueue_hotkey(self.handle_hotkey_press, mode, time.monotonic_ns(), standalone)
 
     def _hotkey_release_from_os(self, mode):
-        self._enqueue_hotkey(self.handle_hotkey_release, mode)
+        self._enqueue_hotkey(self.handle_hotkey_release, mode, time.monotonic_ns())
+
+    def _hotkey_cancel_from_os(self, mode):
+        self._enqueue_hotkey(self._interrupt_hotkey, mode)
 
     def _hotkey_escape_from_os(self):
         self._enqueue_hotkey(self.cancel)

@@ -6,6 +6,7 @@ Prints one line per clause. Does not open a microphone or download a model.
 import os
 import sys
 import tempfile
+from unittest import mock
 
 from trigger_index import compile_trigger_index
 from voice_dispatch import MODE_COMMAND, MODE_DICTATION, VoiceTarget
@@ -63,23 +64,30 @@ def _controller(transcript, tmp):
 
 
 def main():
-    results = []
     tmp_parent = os.path.join(os.path.dirname(__file__), "tests", "tmp")
     os.makedirs(tmp_parent, exist_ok=True)
-    tmp = tempfile.mkdtemp(prefix="voice-probe-", dir=tmp_parent)
+    with tempfile.TemporaryDirectory(prefix="voice-probe-", dir=tmp_parent) as tmp:
+        return _run_probe(tmp)
+
+
+def _run_probe(tmp):
+    results = []
 
     def clause(name, ok, detail=""):
         results.append(ok)
         suffix = f" {detail}" if detail else ""
         print(f"CLAUSE {name} {'PASS' if ok else 'FAIL'}{suffix}")
 
-    controller, inserted, expanded, forms, backend = _controller("hello", tmp)
+    # The probe supplies synthetic PCM and a fake recognizer. Exercise routing
+    # without subjecting the synthetic samples to the packaged speech detector.
+    with mock.patch("voice_provider.SileroVoiceActivity") as speech_activity:
+        speech_activity.return_value.voiced_samples.side_effect = lambda pcm, _cancel: pcm
+        controller, inserted, expanded, forms, backend = _controller("hello", tmp)
     clause(
         "defaults_off",
         (not controller.enabled) and controller.state == STATE_UNAVAILABLE,
     )
 
-    import unittest.mock as mock
     with mock.patch("voice_support.model_is_installed", return_value=True), \
             mock.patch("voice_support.installed_model_path", return_value="m.gguf"), \
             mock.patch.object(controller, "_start_monitor"):
@@ -87,42 +95,44 @@ def main():
 
     clause("enable_ready", controller.state == STATE_IDLE)
 
+    def hold_to_talk(mode):
+        controller.handle_hotkey_press(mode, 0)
+        controller.handle_hotkey_release(mode, 400_000_000)
+
     backend.transcript = "xadds"
-    controller.handle_hotkey_press(MODE_DICTATION)
-    controller.handle_hotkey_release(MODE_DICTATION)
+    hold_to_talk(MODE_DICTATION)
     clause("dictation_literal", inserted == ["xadds"] and expanded == [])
 
     inserted.clear()
     expanded.clear()
     backend.transcript = "please xadds now"
-    controller.handle_hotkey_press(MODE_COMMAND)
-    controller.handle_hotkey_release(MODE_COMMAND)
+    hold_to_talk(MODE_COMMAND)
     clause("command_requires_exact_match", expanded == [] and inserted == [])
 
     backend.transcript = "xadds"
-    controller.handle_hotkey_press(MODE_COMMAND)
-    controller.handle_hotkey_release(MODE_COMMAND)
+    hold_to_talk(MODE_COMMAND)
     clause("command_expands_exact_trigger", expanded == ["xadds"] and inserted == [])
 
     seen = []
     controller.register_form_target(lambda text: seen.append(text))
     backend.transcript = "Joao"
-    controller.handle_hotkey_press(MODE_DICTATION)
-    controller.handle_hotkey_release(MODE_DICTATION)
+    hold_to_talk(MODE_DICTATION)
     clause("form_updates_widget_only", seen == ["Joao"] and "Joao" not in inserted)
 
     controller.unregister_form_target()
     inserted.clear()
     backend.transcript = ""
-    controller.handle_hotkey_press(MODE_DICTATION)
-    controller.handle_hotkey_release(MODE_DICTATION)
+    hold_to_talk(MODE_DICTATION)
     clause("empty_does_not_insert", inserted == [])
 
     backend.transcript = "later"
-    controller.handle_hotkey_press(MODE_DICTATION)
-    ignored = not controller.handle_hotkey_press(MODE_DICTATION)
-    controller.handle_hotkey_release(MODE_DICTATION)
-    clause("second_press_ignored", ignored)
+    controller.handle_hotkey_press(MODE_DICTATION, 0)
+    ignored = not controller.handle_hotkey_press(MODE_DICTATION, 50_000_000)
+    controller.handle_hotkey_release(MODE_DICTATION, 100_000_000)
+    clause("repeated_press_ignored", ignored)
+    latched = not inserted
+    controller.handle_hotkey_press(MODE_DICTATION, 200_000_000)
+    clause("tap_latches_until_next_press", latched and inserted == ["later"])
 
     inserted.clear()
     backend.transcript = "after-shutdown"

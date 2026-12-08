@@ -99,6 +99,20 @@ class DictationTestCase(unittest.TestCase):
 
 
 class FormTests(DictationTestCase):
+    def test_form_defaults_to_smart_when_mode_is_absent(self):
+        del self.voice.settings.activation_mode
+        self.assertEqual(self.actions.settings({})["values"]["activationMode"], "smart")
+
+    def test_smart_right_ctrl_round_trips_through_settings(self):
+        saved = self.actions.save({"values": self.values(hotkey="ctrl_r", activationMode="smart")})
+        self.assertEqual(saved["status"], "saved")
+        self.assertEqual(self.voice.applied[-1]["hotkey"], "ctrl_r")
+        self.assertEqual(self.voice.applied[-1]["activation_mode"], "smart")
+        self.voice.settings.hotkey = "ctrl_r"
+        self.voice.settings.activation_mode = "smart"
+        values = self.actions.settings({})["values"]
+        self.assertEqual((values["hotkey"], values["activationMode"]), ("ctrl_r", "smart"))
+
     @mock.patch("manager_dictation.available_languages", one_language)
     def test_the_form_reads_the_controller(self):
         view = self.actions.settings({})

@@ -307,7 +307,7 @@ export interface DictationValues {
   language: string;
   hotkey: string;
   commandHotkey: string;
-  activationMode: "hold" | "toggle";
+  activationMode: "hold" | "toggle" | "smart";
 }
 
 export interface DictationSettingsView {

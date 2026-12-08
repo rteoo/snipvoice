@@ -535,9 +535,11 @@ def source_health(track, snapshot, sources, silent_for=0):
     return tr("Aguardando sinal…"), "text_muted"
 
 
-def hotkey_display(spec):
+def hotkey_display(spec, separator="+"):
     """A stored chord ("ctrl+alt+r") as people write it ("Ctrl+Alt+R")."""
-    return "+".join(part.capitalize() for part in str(spec or "").split("+") if part)
+    if spec == "ctrl_r":
+        return tr("Ctrl direito")
+    return separator.join(part.capitalize() for part in str(spec or "").split("+") if part)
 
 
 def _endpoint_name(device, track):

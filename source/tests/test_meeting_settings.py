@@ -47,7 +47,7 @@ class MeetingSettingsTests(unittest.TestCase):
                 resolve_selection({"mode": "manual", "endpoint_id": endpoint})
 
     def test_malformed_settings_fail_actionably(self):
-        for values in ({"meeting_sources": "other"}, {"meeting_hotkey": 3},
+        for values in ({"meeting_sources": "other"}, {"meeting_hotkey": 3}, {"meeting_hotkey": "ctrl_r"},
                        {"meeting_profile": "streaming"}, {"meeting_language": "xx"}):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 resolve_meeting_settings(values)

@@ -119,6 +119,14 @@ class VoiceRecording:
             fields["error"] = str(error)
         self.store.update(self.record_id, **fields)
 
+    def discard(self):
+        """Close and remove a tentative shortcut capture."""
+        with self._lock:
+            if not self._closed:
+                self._handle.close()
+                self._closed = True
+        self.store._discard_recording(self.record_id)
+
 
 class VoiceHistoryStore:
     """Persistent recording index with atomic lifecycle updates."""
@@ -153,26 +161,36 @@ class VoiceHistoryStore:
                     continue
                 if timestamp >= cutoff:
                     continue
-                item_dir = self._item_dir(entry["id"])
-                # Resolve junctions as well as symlinks before any deletion.
-                expected = os.path.join(os.path.realpath(self.root_dir), entry["id"])
-                if os.path.normcase(os.path.realpath(item_dir)) != os.path.normcase(expected):
-                    continue
                 try:
-                    names = set(os.listdir(item_dir))
-                    if not names <= {METADATA_NAME, AUDIO_NAME}:
-                        continue
-                    paths = [os.path.join(item_dir, name) for name in names]
-                    if any(os.path.islink(path) or not os.path.isfile(path) for path in paths):
-                        continue
-                    # No recursive deletion: only this store's known files.
-                    for path in paths:
-                        os.unlink(path)
-                    os.rmdir(item_dir)
-                    removed.append(entry["id"])
+                    if self._remove_entry_files(entry["id"]):
+                        removed.append(entry["id"])
                 except OSError:
                     logging.getLogger(__name__).warning("Could not expire a voice history entry")
         return removed
+
+    def _discard_recording(self, record_id):
+        with self._lock:
+            entry = self.get(record_id)
+            if entry is None or entry.get("status") != STATUS_RECORDING or not self._remove_entry_files(record_id):
+                raise OSError("Could not discard the tentative voice recording")
+
+    def _remove_entry_files(self, record_id):
+        item_dir = self._item_dir(record_id)
+        # Resolve junctions as well as symlinks before any deletion.
+        expected = os.path.join(os.path.realpath(self.root_dir), record_id)
+        if os.path.normcase(os.path.realpath(item_dir)) != os.path.normcase(expected):
+            return False
+        names = set(os.listdir(item_dir))
+        if not names <= {METADATA_NAME, AUDIO_NAME}:
+            return False
+        paths = [os.path.join(item_dir, name) for name in (AUDIO_NAME, METADATA_NAME) if name in names]
+        if any(os.path.islink(path) or not os.path.isfile(path) for path in paths):
+            return False
+        # No recursive deletion: only this store's known files.
+        for path in paths:
+            os.unlink(path)
+        os.rmdir(item_dir)
+        return True
 
     def begin(self, mode, provider, profile, language, target_kind):
         record_id = time.strftime("%Y%m%d-%H%M%S", time.localtime()) + "-" + uuid.uuid4().hex[:8]

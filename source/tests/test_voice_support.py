@@ -21,7 +21,13 @@ from voice_dispatch import (
     VoiceTarget,
 )
 from voice_runtime import FakeAsrBackend, VoiceRuntimeError
-from voice_settings import ACTIVATION_HOLD, ACTIVATION_TOGGLE, resolve_voice_settings
+from voice_settings import (
+    ACTIVATION_HOLD,
+    ACTIVATION_MODES,
+    ACTIVATION_SMART,
+    ACTIVATION_TOGGLE,
+    resolve_voice_settings,
+)
 from voice_support import (
     DICTATION_IDLE_UNLOAD_SECONDS,
     HOTKEY_QUEUE_LIMIT,
@@ -483,7 +489,7 @@ class ControllerTests(unittest.TestCase):
         self.backend = FakeAsrBackend(transcript="hello world")
         self.capture = FakeCapture()
         self.controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=InlineRunner(),
             insert_text=lambda text: self.inserted.append(text) or True,
             expand_trigger=lambda trigger: self.expanded.append(trigger) or True,
@@ -1386,7 +1392,7 @@ class ControllerTests(unittest.TestCase):
         captures = iter((first_capture, second_capture))
         backend = TrackingBackend()
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=runner,
             insert_text=lambda text: True,
             expand_trigger=lambda trigger: True,
@@ -1490,7 +1496,7 @@ class ControllerTests(unittest.TestCase):
         native._session = NativeSession()
         captures = iter((FakeCapture([0.1]), FakeCapture([0.2])))
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=runner,
             insert_text=lambda text: True,
             expand_trigger=lambda trigger: True,
@@ -1574,6 +1580,103 @@ class ControllerTests(unittest.TestCase):
         self._ready()
         self.assertTrue(self.controller.handle_hotkey_press(MODE_DICTATION))
         self.assertFalse(self.controller.handle_hotkey_press(MODE_DICTATION))
+
+    def test_smart_classifies_at_300_ms_using_callback_times_despite_worker_delay(self):
+        self._ready()
+        self.controller.settings.activation_mode = ACTIVATION_SMART
+        for elapsed, latched in ((299_999_999, True), (300_000_000, False), (300_000_001, False)):
+            with self.subTest(elapsed=elapsed):
+                self.inserted.clear()
+                runner = ReorderedRunner()
+                self.controller.task_runner = runner
+                try:
+                    with mock.patch("voice_support.time", wraps=time) as clock:
+                        clock.monotonic_ns.side_effect = [10, 10 + elapsed]
+                        self.controller._hotkey_press_from_os(MODE_DICTATION)
+                        self.controller._hotkey_release_from_os(MODE_DICTATION)
+                        # The worker must use timestamps already in the queue.
+                        runner.drain()
+                    if latched:
+                        self.assertEqual(self.controller.state, STATE_RECORDING)
+                        self.assertEqual(self.inserted, [])
+                        self.controller._hotkey_press_from_os(MODE_DICTATION)
+                        runner.drain()
+                    self.assertEqual(self.controller.state, STATE_IDLE)
+                    self.assertEqual(self.inserted, ["hello world"])
+                finally:
+                    self.controller.task_runner = InlineRunner()
+                    if self.controller.state != STATE_IDLE:
+                        self.controller.cancel()
+
+    def test_smart_matching_press_stops_command_and_keeps_the_original_target(self):
+        self._ready()
+        self.controller.settings.activation_mode = ACTIVATION_SMART
+        self.backend.transcript = "xadds"
+        target = mock.Mock(return_value=VoiceTarget("window", handle=1))
+        self.controller._capture_target = target
+        self.assertTrue(self.controller.handle_hotkey_press(MODE_COMMAND, 100))
+        self.assertFalse(self.controller.handle_hotkey_press(MODE_COMMAND, 200))
+        self.assertFalse(self.controller.handle_hotkey_release(MODE_COMMAND, 300))
+        self.assertFalse(self.controller.handle_hotkey_press(MODE_DICTATION, 400))
+        self.assertFalse(self.controller.handle_hotkey_release(MODE_DICTATION, 500))
+        self.assertEqual(self.controller.state, STATE_RECORDING)
+        self.assertTrue(self.controller.handle_hotkey_press(MODE_COMMAND, 600))
+        self.assertFalse(self.controller.handle_hotkey_release(MODE_COMMAND, 700))
+        self.assertEqual(self.expanded, ["xadds"])
+        self.assertEqual(self.inserted, [])
+        target.assert_called_once_with()
+
+    def test_interrupting_the_initial_solo_press_discards_the_take_in_each_mode(self):
+        self._ready()
+        for activation in ACTIVATION_MODES:
+            for mode in (MODE_DICTATION, MODE_COMMAND):
+                with self.subTest(activation=activation, mode=mode):
+                    self.controller.settings.activation_mode = activation
+                    self.controller._hotkey_press_from_os(mode, standalone=True)
+                    self.assertEqual(self.controller.state, STATE_RECORDING)
+                    self.controller._history_recording.write_chunk([0.1, 0.2])
+                    self.controller._hotkey_cancel_from_os(mode)
+                    self.assertEqual(self.controller.state, STATE_IDLE)
+                    self.assertFalse(self.capture.started)
+                    self.assertEqual(self.controller.history_entries(), [])
+                    self.assertEqual(os.listdir(self.controller._history.root_dir), [])
+        self.assertEqual(self.inserted, [])
+        self.assertEqual(self.expanded, [])
+        self.controller.settings.activation_mode = ACTIVATION_SMART
+        self.assertTrue(self.controller.handle_hotkey_press(MODE_DICTATION, 0, standalone=True))
+        self.assertTrue(self.controller.handle_hotkey_release(MODE_DICTATION, 300_000_000))
+        self.assertEqual(self.inserted, ["hello world"])
+
+    def test_only_a_clean_solo_release_finishes_handsfree_dictation(self):
+        self._ready()
+        for activation in (ACTIVATION_SMART, ACTIVATION_TOGGLE):
+            with self.subTest(activation=activation):
+                self.inserted.clear()
+                self.controller.settings.activation_mode = activation
+                self.assertTrue(self.controller.handle_hotkey_press(MODE_DICTATION, 100, standalone=True))
+                self.assertFalse(self.controller.handle_hotkey_release(MODE_DICTATION, 200))
+                self.assertTrue(self.controller.handle_hotkey_press(MODE_DICTATION, 300, standalone=True))
+                self.controller._hotkey_cancel_from_os(MODE_DICTATION)
+                self.assertFalse(self.controller.handle_hotkey_release(MODE_DICTATION, 400))
+                self.assertEqual(self.controller.state, STATE_RECORDING)
+                self.assertEqual(self.inserted, [])
+                self.assertTrue(self.controller.handle_hotkey_press(MODE_DICTATION, 500, standalone=True))
+                self.assertEqual(self.controller.state, STATE_RECORDING)
+                self.assertTrue(self.controller.handle_hotkey_release(MODE_DICTATION, 600))
+                self.assertEqual(self.controller.state, STATE_IDLE)
+                self.assertEqual(self.inserted, ["hello world"])
+
+    def test_escape_cancels_a_latched_smart_session(self):
+        self._ready()
+        self.controller.settings.activation_mode = ACTIVATION_SMART
+        self.assertTrue(self.controller.handle_hotkey_press(MODE_DICTATION, 100))
+        self.assertFalse(self.controller.handle_hotkey_release(MODE_DICTATION, 200))
+        self.controller._hotkey_escape_from_os()
+        self.assertEqual(self.controller.state, STATE_IDLE)
+        self.assertEqual(self.inserted, [])
+        self.assertEqual(self.controller.history_entries()[0]["status"], "cancelled")
+        self.assertTrue(self.controller.handle_hotkey_press(MODE_DICTATION, 300))
+        self.assertEqual(self.controller.state, STATE_RECORDING)
 
     def test_handsfree_release_keeps_recording_and_next_press_transcribes(self):
         self._ready()
@@ -2000,7 +2103,7 @@ class ControllerTests(unittest.TestCase):
 
         runner = GatedRunner()
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=runner,
             insert_text=lambda text: self.inserted.append(text) or True,
             expand_trigger=lambda trigger: True,
@@ -2658,7 +2761,7 @@ class ControllerTests(unittest.TestCase):
 
         backend = SlowBackend(transcript="late")
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=ThreadRunner(),
             insert_text=lambda text: self.inserted.append(text) or True,
             expand_trigger=lambda trigger: True,
@@ -2714,7 +2817,7 @@ class ControllerTests(unittest.TestCase):
 
         backend = IgnoringCancelBackend(transcript="late")
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=ThreadRunner(),
             insert_text=lambda text: self.inserted.append(text) or True,
             expand_trigger=lambda trigger: True,
@@ -2772,7 +2875,7 @@ class ControllerTests(unittest.TestCase):
 
         backend = IgnoringCancelBackend(transcript="late")
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=ThreadRunner(),
             insert_text=lambda text: self.inserted.append(text) or True,
             expand_trigger=lambda trigger: True,
@@ -2840,7 +2943,7 @@ class ControllerTests(unittest.TestCase):
 
         backend = BlockingUnloadBackend()
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=InlineRunner(),
             insert_text=lambda text: self.inserted.append(text) or True,
             expand_trigger=lambda trigger: True,
@@ -2891,7 +2994,7 @@ class ControllerTests(unittest.TestCase):
 
         backend = BlockingUnloadBackend()
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=InlineRunner(),
             insert_text=lambda text: self.inserted.append(text) or True,
             expand_trigger=lambda trigger: True,
@@ -2940,7 +3043,7 @@ class ControllerTests(unittest.TestCase):
 
         backend = FailingSwitchBackend()
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=ThreadRunner(),
             insert_text=lambda text: self.inserted.append(text) or True,
             expand_trigger=lambda trigger: True,
@@ -2999,7 +3102,7 @@ class ControllerTests(unittest.TestCase):
 
         backend = FailingSwitchBackend()
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=ThreadRunner(),
             insert_text=lambda text: self.inserted.append(text) or True,
             expand_trigger=lambda trigger: True,
@@ -3118,7 +3221,7 @@ class ControllerTests(unittest.TestCase):
 
         backend = SlowBackend(transcript="late")
         controller = VoiceController(
-            {"voice_enabled": False},
+            {"voice_activation_mode": ACTIVATION_HOLD},
             task_runner=ThreadRunner(),
             insert_text=lambda text: self.inserted.append(text) or True,
             expand_trigger=lambda trigger: True,

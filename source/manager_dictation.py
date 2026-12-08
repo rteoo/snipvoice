@@ -17,7 +17,7 @@ from meeting_settings import validate_hotkey_conflicts
 from voice_catalog import available_languages, format_size, selectable_catalog, third_party_notices
 from voice_commands import CommandConflictError, validate_command
 from voice_hotkey import parse_chord
-from voice_settings import ACTIVATION_HOLD, ACTIVATION_TOGGLE
+from voice_settings import ACTIVATION_MODES, ACTIVATION_SMART
 from voice_text_support import MAX_REPLACEMENTS, validate_replacements
 
 MAX_COMMANDS = 2000
@@ -70,7 +70,7 @@ class DictationActions:
     def settings(self, _params):
         voice = self._require_voice()
         current = voice.settings
-        mode = getattr(current, "activation_mode", ACTIVATION_HOLD)
+        mode = getattr(current, "activation_mode", ACTIVATION_SMART)
         return {
             "profiles": [{"id": entry["profile"], "label": tr(PROFILE_LABELS[entry["profile"]]),
                           "installed": bool(voice_models.model_is_installed(entry, voice.cache_dir))}
@@ -83,7 +83,7 @@ class DictationActions:
                 "language": current.language,
                 "hotkey": current.hotkey,
                 "commandHotkey": current.command_hotkey,
-                "activationMode": mode if mode in (ACTIVATION_HOLD, ACTIVATION_TOGGLE) else ACTIVATION_HOLD,
+                "activationMode": mode if mode in ACTIVATION_MODES else ACTIVATION_SMART,
             },
             "commands": len(self.commands_getter()),
             "corrections": len(getattr(current, "voice_replacements", {}) or {}),
@@ -97,20 +97,20 @@ class DictationActions:
         entry = next((item for item in selectable_catalog() if item["profile"] == values.get("profile")), None)
         language = values.get("language")
         mode = values.get("activationMode")
-        if entry is None or mode not in (ACTIVATION_HOLD, ACTIVATION_TOGGLE):
+        if entry is None or mode not in ACTIVATION_MODES:
             raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
         if language not in available_languages(entry["profile"]):
             raise RpcFailure(tr("Este modelo usa detecção automática de idioma. Selecione auto."), code=INVALID_PARAMS)
         try:
             dictation = parse_chord(_text(values, "hotkey", limit=80))
         except ValueError as exc:
-            raise RpcFailure(tr("O atalho de ditado precisa de um modificador e uma tecla.\n\nExemplo: ctrl+alt+space"),
+            raise RpcFailure(tr("Pressione e solte o Ctrl direito ou use uma combinação de modificador e tecla."),
                              code=INVALID_PARAMS) from exc
         try:
             command = parse_chord(_text(values, "commandHotkey", limit=80))
         except ValueError as exc:
-            raise RpcFailure(tr("O atalho de comando precisa de um modificador e uma tecla.\n\n"
-                                "Exemplo: ctrl+alt+shift+space"), code=INVALID_PARAMS) from exc
+            raise RpcFailure(tr("Pressione e solte o Ctrl direito ou use uma combinação de modificador e tecla."),
+                             code=INVALID_PARAMS) from exc
         if dictation == command:
             raise RpcFailure(tr("Escolha atalhos diferentes para ditado e comando por voz."), code=INVALID_PARAMS)
         try:
@@ -142,7 +142,7 @@ class DictationActions:
             previous.clear()
             voice.end_hotkey_edit(previous)
         ready = voice.begin_hotkey_edit(token) is True
-        return {"ready": ready, "message": tr("Atalhos globais pausados. Pressione o novo atalho.") if ready
+        return {"ready": ready, "message": tr("Atalhos globais pausados. Pressione a combinação ou solte o Ctrl direito sozinho.") if ready
                 else tr("Aguarde o ditado terminar antes de capturar um atalho.")}
 
     def end_shortcut_edit(self, _params):

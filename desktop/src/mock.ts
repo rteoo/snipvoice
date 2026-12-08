@@ -2,7 +2,7 @@
 // methods as source/manager_bridge.py with made-up data and stores nothing.
 import type { Transport } from "./bridge";
 import packageInfo from "../package.json" with { type: "json" };
-import type { RemoteSummaryProvider, SessionState, SourceChoices, SourceTestResult, SummaryProviderSettings } from "./types";
+import type { DictationValues, RemoteSummaryProvider, SessionState, SourceChoices, SourceTestResult, SummaryProviderSettings } from "./types";
 
 type Params = Record<string, unknown>;
 
@@ -69,7 +69,7 @@ export class MockTransport implements Transport {
   private playing: { id: string; start: number; at: number } | null = null;
   private playbackGeneration = 1;
   private playTimer: number | undefined;
-  private dictation = { profile: "balanced", language: "pt-BR", hotkey: "ctrl+alt+space", commandHotkey: "ctrl+alt+shift+space", activationMode: "hold" };
+  private dictation: DictationValues = { profile: "balanced", language: "pt-BR", hotkey: "ctrl+alt+space", commandHotkey: "ctrl+alt+shift+space", activationMode: "smart" };
   private commands = [{ phrase: "meu email", text: "nome@example.com" }, { phrase: "assinatura", text: "Atenciosamente,\nEquipe" }];
   private corrections = [{ source: "snip voice", replacement: "SnipVoice" }];
   private recordingSettings = {
@@ -387,7 +387,7 @@ export class MockTransport implements Transport {
         return { status: "saved", settings: this.handle("dictation.settings", {}) };
       }
       case "dictation.beginShortcutEdit":
-        return { ready: true, message: "Atalhos globais pausados. Pressione o novo atalho." };
+        return { ready: true, message: "Atalhos globais pausados. Pressione a combinação ou solte o Ctrl direito sozinho." };
       case "dictation.endShortcutEdit":
         return { ended: true };
       case "dictation.commands":

@@ -15,8 +15,10 @@ from voice_hotkey import DEFAULT_COMMAND_HOTKEY, DEFAULT_DICTATION_HOTKEY, parse
 from voice_text_support import validate_replacements
 
 
+ACTIVATION_SMART = "smart"
 ACTIVATION_HOLD = "hold"
 ACTIVATION_TOGGLE = "toggle"
+ACTIVATION_MODES = (ACTIVATION_SMART, ACTIVATION_HOLD, ACTIVATION_TOGGLE)
 
 
 class VoiceSettings:
@@ -44,7 +46,7 @@ class VoiceSettings:
         cache_dir,
         voice_replacements=None,
         history_retention_days=30,
-        activation_mode=ACTIVATION_HOLD,
+        activation_mode=ACTIVATION_SMART,
     ):
         self.enabled = enabled
         self.profile = profile
@@ -77,10 +79,10 @@ def resolve_voice_settings(settings, warnings=None):
 
     enabled = _as_bool(data.get("voice_enabled", False))
 
-    activation_mode = data.get("voice_activation_mode", ACTIVATION_HOLD)
-    if activation_mode not in (ACTIVATION_HOLD, ACTIVATION_TOGGLE):
-        notes.append("voice_activation_mode inválido; usando hold.")
-        activation_mode = ACTIVATION_HOLD
+    activation_mode = data.get("voice_activation_mode", ACTIVATION_SMART)
+    if activation_mode not in ACTIVATION_MODES:
+        notes.append("voice_activation_mode inválido; usando smart.")
+        activation_mode = ACTIVATION_SMART
 
     profile = data.get("voice_profile", DEFAULT_PROFILE)
     if not is_selectable_profile(profile):

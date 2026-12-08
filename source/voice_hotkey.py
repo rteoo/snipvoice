@@ -4,6 +4,8 @@ The expansion listener stays listen-only and must never swallow keys. Voice
 uses a dedicated observer: OS filters suppress only the final key of a
 configured chord so it does not type into the target. Each physical key press
 is reported once; the controller decides whether release ends the recording.
+Standalone Right Ctrl stays visible to the OS and cancels its voice action
+when used as part of another shortcut.
 """
 
 from pynput.keyboard import Key, KeyCode
@@ -16,6 +18,7 @@ DEFAULT_COMMAND_HOTKEY = "ctrl+alt+shift+space"
 
 MODE_DICTATION = "dictation"
 MODE_COMMAND = "command"
+RIGHT_CONTROL_KEY = "ctrl_r"
 
 _MODIFIER_ALIASES = {
     "ctrl": "ctrl",
@@ -33,7 +36,7 @@ _MODIFIER_ALIASES = {
 _MODIFIER_KEYS = {
     Key.ctrl: "ctrl",
     Key.ctrl_l: "ctrl",
-    Key.ctrl_r: "ctrl",
+    Key.ctrl_r: RIGHT_CONTROL_KEY,
     Key.alt: "alt",
     Key.alt_l: "alt",
     Key.alt_r: "alt",
@@ -45,6 +48,12 @@ _MODIFIER_KEYS = {
     Key.cmd_l: "cmd",
     Key.cmd_r: "cmd",
 }
+_MODIFIER_NAMES = frozenset(_MODIFIER_ALIASES.values()) | {RIGHT_CONTROL_KEY}
+_CONTROL_KEYS = frozenset({Key.ctrl, Key.ctrl_l, Key.ctrl_r})
+
+# Pynput uses the aggregate Control flag for both sides on macOS. The
+# device-specific IOKit flags identify the side that is still physically down.
+_DARWIN_CONTROL_KEYS = {0x3B: (Key.ctrl_l, 0x0001), 0x3E: (Key.ctrl_r, 0x2000)}
 
 # macOS event taps expose physical key codes rather than pynput ``Key``
 # objects. These are the stable ANSI keyboard codes for the keys accepted by
@@ -161,7 +170,7 @@ except AttributeError:
 
 
 class Chord:
-    """A modifier set plus one non-modifier key."""
+    """A modifier chord or standalone physical Right Ctrl."""
 
     __slots__ = ("modifiers", "key", "spec")
 
@@ -180,11 +189,17 @@ class Chord:
     def __hash__(self):
         return hash((self.modifiers, self.key))
 
+    @property
+    def is_standalone(self):
+        return not self.modifiers
+
 
 def parse_chord(spec):
-    """Parse ``ctrl+alt+space`` into a Chord. Raises ValueError if unusable."""
+    """Parse a shortcut such as ``ctrl+alt+space`` or ``ctrl_r``."""
     if not isinstance(spec, str) or not spec.strip():
         raise ValueError("empty hotkey")
+    if spec.strip().lower() == RIGHT_CONTROL_KEY:
+        return Chord((), RIGHT_CONTROL_KEY, RIGHT_CONTROL_KEY)
     parts = [part.strip().lower() for part in spec.split("+") if part.strip()]
     if len(parts) < 2:
         raise ValueError("hotkey needs a modifier and a key")
@@ -248,6 +263,10 @@ def _key_name(key):
 
 def chord_is_held(chord, held_modifiers, key_name):
     """True when ``key_name`` completes ``chord`` given the held modifiers."""
+    if chord.is_standalone:
+        return key_name == chord.key and not held_modifiers
+    if RIGHT_CONTROL_KEY in held_modifiers:
+        held_modifiers = held_modifiers | {"ctrl"}
     return key_name == chord.key and held_modifiers >= chord.modifiers
 
 
@@ -259,14 +278,17 @@ class VoiceHotkeyMonitor:
     """
 
     def __init__(self, dictation_chord, command_chord, on_press, on_release, on_escape=None,
-                 passthrough_state=None):
+                 passthrough_state=None, *, on_cancel=None):
         self.dictation_chord = dictation_chord
         self.command_chord = command_chord
         self._on_press = on_press
         self._on_release = on_release
         self._on_escape = on_escape
+        self._on_cancel = on_cancel
         self._held = set()
+        self._keys_down = set()
         self._pressed_keys = set()
+        self._standalone_mode = self._mode_for_key(RIGHT_CONTROL_KEY)
         self._active_mode = None
         self._darwin_suppressed_key = None
         self._win32_suppressed_key = None
@@ -305,6 +327,8 @@ class VoiceHotkeyMonitor:
         if system == "windows":
             kwargs["win32_event_filter"] = self._win32_filter
         elif system == "darwin":
+            kwargs["on_press"] = self._darwin_press
+            kwargs["on_release"] = self._darwin_release
             kwargs["darwin_intercept"] = self._darwin_intercept
         # Linux deliberately stays listen-only: it has no selective global
         # filter in pynput, and suppressing the whole listener would swallow
@@ -319,6 +343,7 @@ class VoiceHotkeyMonitor:
         listener = self._listener
         self._listener = None
         self._held.clear()
+        self._keys_down.clear()
         self._pressed_keys.clear()
         self._active_mode = None
         self._darwin_suppressed_key = None
@@ -343,10 +368,38 @@ class VoiceHotkeyMonitor:
         # specific match; keep command as the deterministic tie-breaker.
         return max(matches, key=lambda item: (item[0], item[1] == MODE_COMMAND))[1]
 
-    def _handle_press(self, key):
-        if self._passes_through():
-            return
+    @staticmethod
+    def _physical_key(key, name):
+        if isinstance(key, Key):
+            return key
+        if current_os() == "linux" and name is not None:
+            return name
+        # Ctrl and Shift can change the character between a press and release.
+        vk = getattr(key, "vk", None)
+        return vk if vk is not None else name
+
+    def _handle_press(self, key, injected=False):
+        editing = self._passes_through()
         name = _key_name(key)
+        if self._standalone_mode is not None and injected and name == RIGHT_CONTROL_KEY:
+            return
+        standalone_press = False
+        if self._standalone_mode is not None and not injected:
+            standalone_press = name == RIGHT_CONTROL_KEY and not self._keys_down
+            self._keys_down.add(self._physical_key(key, name))
+        if editing:
+            return
+        if standalone_press and self._active_mode is None and not self._held:
+            self._held.add(name)
+            self._active_mode = self._standalone_mode
+            self._on_press(self._active_mode)
+            return
+        if (not injected and name != RIGHT_CONTROL_KEY and self._active_mode is not None
+                and self._active_mode == self._standalone_mode):
+            mode = self._active_mode
+            self._active_mode = None
+            if self._on_cancel is not None:
+                self._on_cancel(mode)
         if name in {self.dictation_chord.key, self.command_chord.key, "esc", "escape"}:
             if name in self._pressed_keys:
                 return
@@ -362,7 +415,7 @@ class VoiceHotkeyMonitor:
             if self._on_escape is not None:
                 self._on_escape()
             return
-        if name in _MODIFIER_ALIASES.values():
+        if name in _MODIFIER_NAMES:
             self._held.add(name)
             return
         if self._active_mode is not None:
@@ -374,33 +427,56 @@ class VoiceHotkeyMonitor:
         self._darwin_suppressed_key = self._chord_for_mode(mode).key
         self._on_press(mode)
 
-    def _handle_release(self, key):
-        if self._passes_through():
-            return
+    def _handle_release(self, key, injected=False):
+        editing = self._passes_through()
         name = _key_name(key)
-        self._pressed_keys.discard(name)
-        if name in _MODIFIER_ALIASES.values():
-            self._held.discard(name)
-            if (
-                self._active_mode is not None
-                and name in self._chord_for_mode(self._active_mode).modifiers
-            ):
-                # Releasing any required modifier ends the hold. An unrelated
-                # modifier may be released while the chord remains active.
-                mode = self._active_mode
-                self._active_mode = None
-                self._on_release(mode)
+        if self._standalone_mode is not None and injected and name == RIGHT_CONTROL_KEY:
             return
+        if self._standalone_mode is not None and not injected:
+            self._keys_down.discard(self._physical_key(key, name))
+        if editing:
+            return
+        self._pressed_keys.discard(name)
+        if name in _MODIFIER_NAMES:
+            self._held.discard(name)
         if self._active_mode is None:
             return
-        expected = self._chord_for_mode(self._active_mode).key
-        if name == expected:
+        chord = self._chord_for_mode(self._active_mode)
+        modifier = "ctrl" if name == RIGHT_CONTROL_KEY else name
+        modifier_released = modifier in chord.modifiers and modifier not in self._held
+        if modifier == "ctrl" and RIGHT_CONTROL_KEY in self._held:
+            modifier_released = False
+        if name == chord.key or modifier_released:
             mode = self._active_mode
             self._active_mode = None
             self._on_release(mode)
 
     def _chord_for_mode(self, mode):
         return self.command_chord if mode == MODE_COMMAND else self.dictation_chord
+
+    def _darwin_press(self, key, injected=False):
+        if key not in _CONTROL_KEYS:
+            self._handle_press(key, injected)
+
+    def _darwin_release(self, key, injected=False):
+        if key not in _CONTROL_KEYS:
+            self._handle_release(key, injected)
+
+    def _darwin_control_event(self, event):
+        from Quartz import (
+            CGEventGetFlags,
+            CGEventGetIntegerValueField,
+            kCGEventSourceUnixProcessID,
+            kCGKeyboardEventKeycode,
+        )
+
+        keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)
+        control = _DARWIN_CONTROL_KEYS.get(keycode)
+        if control is not None:
+            key, mask = control
+            injected = bool(CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID))
+            handler = self._handle_press if CGEventGetFlags(event) & mask else self._handle_release
+            handler(key, injected)
 
     @staticmethod
     def _darwin_key_name(event):
@@ -437,13 +513,15 @@ class VoiceHotkeyMonitor:
 
     def _darwin_intercept(self, event_type, event):
         """Suppress only an armed chord's final key down/up on macOS."""
-        if self._passes_through():
-            return event
+        editing = self._passes_through()
         try:
-            from Quartz import kCGEventKeyDown, kCGEventKeyUp
+            from Quartz import kCGEventFlagsChanged, kCGEventKeyDown, kCGEventKeyUp
         except (ImportError, AttributeError):
             return event
-        if event_type not in (kCGEventKeyDown, kCGEventKeyUp):
+        if event_type == kCGEventFlagsChanged:
+            self._darwin_control_event(event)
+            return event
+        if editing or event_type not in (kCGEventKeyDown, kCGEventKeyUp):
             return event
         name = self._darwin_key_name(event)
         if name is None:
