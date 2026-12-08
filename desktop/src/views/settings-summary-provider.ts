@@ -24,7 +24,7 @@ export class SummaryProviderSettingsCard {
   private readonly downstream = h("p", { class: "caption", text: tr("O OpenRouter pode enviar o texto a outro provedor que execute o modelo escolhido.") });
   private readonly active = h("p", { class: "caption" });
   private readonly status = h("p", { class: "caption", attrs: { role: "status" } });
-  private readonly save = button(tr("Salvar provedor"), () => void this.saveProvider(), "primary");
+  private readonly save = button(tr("Salvar"), () => void this.saveProvider(), "primary");
   private readonly discard = button(tr("Descartar"), () => this.resetDraft(), "quiet");
   private readonly saveKey = button(tr("Salvar chave de API"), () => void this.writeKey());
   private readonly deleteKey = button(tr("Remover chave de API"), () => void this.writeKey(true), "quiet");
@@ -129,7 +129,7 @@ export class SummaryProviderSettingsCard {
     const params: Record<string, unknown> = { provider };
     if (provider !== "local") params.model = model;
     else if (this.localModel.value !== this.view?.localModel) params.localModel = this.localModel.value;
-    await this.request("summary.saveProvider", params, tr("Provedor de resumo salvo."), true);
+    await this.request("summary.saveProvider", params, tr("Configuração salva"), true);
   }
 
   private async writeKey(remove = false): Promise<void> {

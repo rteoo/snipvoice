@@ -15,8 +15,6 @@ EN_US = {
     'Salvar chave de API': 'Save API key',
     'Remover chave de API': 'Remove API key',
     'Chave de API removida.': 'API key removed.',
-    'Salvar provedor': 'Save provider',
-    'Provedor de resumo salvo.': 'Summary provider saved.',
     'Configurar provedor': 'Set up provider',
     'Confira o modelo e a chave de API do provedor nas configurações de gravação.': 'Check the provider’s model and API key in Recording settings.',
     'Transcrição local': 'Local transcription',

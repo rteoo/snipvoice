@@ -910,7 +910,8 @@ class Snipvoice:
     def _before_manager_preference(self, operation):
         form = getattr(self, "_manager_voice_form", None)
         view = self._manager_meeting_view
-        if ((form and form["saving"]()) or getattr(view, "_title_save_pending", None) or any(draft["saving"] for draft in
+        if ((form and form["saving"]()) or getattr(view, "_title_save_pending", None)
+                or getattr(view, "_summary_provider_saving", False) is True or any(draft["saving"] for draft in
                 getattr(view, "_settings_drafts", {}).values())):
             self._manager_preference_waiter = operation
             return

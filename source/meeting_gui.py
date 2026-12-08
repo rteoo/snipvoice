@@ -2341,6 +2341,8 @@ class MeetingWindow:
                     bg=self.ui.card, fg=self.ui.text_strong).pack(anchor="w")
         self._summary_provider_state = None
         self._summary_provider_busy = False
+        self._summary_provider_saving = False
+        self._summary_provider_after_save = None
         self._summary_provider_active = tk.StringVar(self.window)
         self._summary_provider_status = tk.StringVar(self.window)
         self._summary_provider_model = tk.StringVar(self.window)
@@ -2398,6 +2400,10 @@ class MeetingWindow:
             self._summary_provider_buttons, tr("Salvar"), self._save_summary_provider, accent=True,
         )
         self._summary_provider_save.pack(side="left", padx=(0, self.ui.space_xs))
+        self._summary_provider_discard = self._button(
+            self._summary_provider_buttons, tr("Descartar"), self._discard_summary_provider,
+        )
+        self._summary_provider_discard.pack(side="left", padx=(0, self.ui.space_xs))
         self._summary_provider_retry = self._button(
             self._summary_provider_buttons, tr("Tentar novamente"), self._load_summary_provider,
         )
@@ -2414,6 +2420,29 @@ class MeetingWindow:
     def _picked_local_summary_model(self):
         index = self._summary_provider_local_pick.current()
         return self._summary_provider_state["localModels"][index]["id"] if index >= 0 else ""
+
+    def _summary_provider_dirty(self):
+        state = getattr(self, "_summary_provider_state", None)
+        if state is None:
+            return False
+        provider = self._picked_summary_provider()
+        return (provider != state["provider"]
+                or (self._picked_local_summary_model() != state["localModel"] if provider == "local"
+                    else self._summary_provider_model.get().strip() != state["model"]))
+
+    def _put_summary_provider_draft(self, values):
+        state = self._summary_provider_state
+        self._summary_provider_pick.current(tuple(SUMMARY_PROVIDERS).index(values["provider"]))
+        self._summary_provider_local_pick.configure(values=[entry["label"] for entry in state["localModels"]])
+        index = next(index for index, entry in enumerate(state["localModels"]) if entry["id"] == values["localModel"])
+        self._summary_provider_local_pick.current(index)
+        self._summary_provider_model.set(values["model"])
+
+    def _discard_summary_provider(self):
+        self._summary_provider_key.delete(0, "end")
+        self._put_summary_provider_draft(self._summary_provider_state)
+        self._summary_provider_status.set("")
+        self._sync_summary_provider_card()
 
     def _summary_provider_mapped(self, _event):
         if self._summary_provider_state is None:
@@ -2436,8 +2465,7 @@ class MeetingWindow:
         remote = loaded and provider != "local"
         key_present = remote and state["keys"].get(provider, False)
         local_model = self._picked_local_summary_model() if loaded else ""
-        dirty = loaded and (provider != state["provider"] or
-                            (model != state["model"] if remote else local_model != state["localModel"]))
+        dirty = self._summary_provider_dirty()
         self._summary_provider_active.set(
             tr("Provedor ativo: {provider}", provider=tr(SUMMARY_PROVIDERS[state["provider"]])) if loaded else "",
         )
@@ -2453,6 +2481,7 @@ class MeetingWindow:
         self._summary_provider_delete_key.configure(state="normal" if idle and key_present else "disabled")
         ready = dirty and (model and key_present if remote else local_model)
         self._summary_provider_save.configure(state="normal" if idle and ready else "disabled")
+        self._summary_provider_discard.configure(state="normal" if idle and dirty else "disabled")
         if loaded and provider == "local":
             self._summary_provider_local.pack(fill="x", before=self._summary_provider_buttons)
         else:
@@ -2473,7 +2502,7 @@ class MeetingWindow:
     def _load_summary_provider(self):
         self._request_summary_provider(self.summary_provider_actions.settings, {}, "", loading=True)
 
-    def _save_summary_provider(self):
+    def _save_summary_provider(self, after=None):
         provider = self._picked_summary_provider()
         self._summary_provider_key.delete(0, "end")
         params = {"provider": provider}
@@ -2485,7 +2514,7 @@ class MeetingWindow:
             params["model"] = self._summary_provider_model.get().strip()
         self._request_summary_provider(
             self.summary_provider_actions.save, params,
-            tr("Provedor de resumo salvo."), reset=True,
+            tr("Configuração salva"), reset=True, saving=True, after=after,
         )
 
     def _save_summary_provider_key(self, remove=False):
@@ -2498,12 +2527,16 @@ class MeetingWindow:
         receipt = tr("Chave de API removida.") if remove else tr("Chave de API salva.")
         self._request_summary_provider(operation, params, receipt)
 
-    def _request_summary_provider(self, operation, params, receipt, *, loading=False, reset=False):
+    def _request_summary_provider(self, operation, params, receipt, *, loading=False, reset=False,
+                                  saving=False, after=None):
         from manager_bridge import RpcFailure
 
         if self._summary_provider_busy:
             return
         self._summary_provider_busy = True
+        if saving:
+            self._summary_provider_saving = True
+            self._summary_provider_after_save = after
         self._summary_provider_status.set(tr("Carregando…") if loading else tr("Salvando…"))
         self._sync_summary_provider_card()
 
@@ -2522,21 +2555,26 @@ class MeetingWindow:
             if error:
                 self._summary_provider_status.set(error)
             else:
-                use_saved = reset or self._summary_provider_state is None
+                initializing = self._summary_provider_state is None
                 self._summary_provider_state = state
                 self.summary_model.set(state["localModel"])
                 self.raw_settings.update(meeting_summary_provider=state["provider"],
                                          meeting_summary_api_model=state["model"],
                                          meeting_summary_model=state["localModel"])
-                if use_saved:
-                    self._summary_provider_pick.current(tuple(SUMMARY_PROVIDERS).index(state["provider"]))
-                    self._summary_provider_local_pick.configure(values=[entry["label"] for entry in state["localModels"]])
-                    index = next(index for index, entry in enumerate(state["localModels"])
-                                 if entry["id"] == state["localModel"])
-                    self._summary_provider_local_pick.current(index)
-                    self._summary_provider_model.set(state["model"])
+                if initializing or reset:
+                    restored = self._restored_settings_drafts.pop("summary", None) if initializing else None
+                    self._put_summary_provider_draft(restored or state)
                 self._summary_provider_status.set(receipt)
             self._sync_summary_provider_card()
+            if saving:
+                self._summary_provider_saving = False
+                resume = self._summary_provider_after_save
+                self._summary_provider_after_save = None
+                if resume and not error:
+                    resume()
+                settled = getattr(self, "on_forms_settled", None)
+                if settled:
+                    settled()
 
         if not self._submit("summary_provider", run, loaded):
             params.pop("key", None)
@@ -3465,9 +3503,16 @@ class MeetingWindow:
         self._sync_settings_bar(section)
 
     def capture_settings_drafts(self):
-        return {key: {"values": self._draft_values(key), "baseline": copy.deepcopy(draft["baseline"])}
-                for key, draft in getattr(self, "_settings_drafts", {}).items()
-                if draft["baseline"] is not None}
+        drafts = {key: {"values": self._draft_values(key), "baseline": copy.deepcopy(draft["baseline"])}
+                  for key, draft in getattr(self, "_settings_drafts", {}).items()
+                  if draft["baseline"] is not None}
+        if self._summary_provider_dirty():
+            drafts["summary"] = {"provider": self._picked_summary_provider(),
+                                 "localModel": self._picked_local_summary_model(),
+                                 "model": self._summary_provider_model.get()}
+        elif "summary" in self._restored_settings_drafts:
+            drafts["summary"] = copy.deepcopy(self._restored_settings_drafts["summary"])
+        return drafts
 
     def discard_settings_section(self, section):
         draft = self._settings_drafts[section]
@@ -3515,6 +3560,9 @@ class MeetingWindow:
 
     def request_leave_settings(self, after):
         section = self.settings_sections.current
+        if section == "recording":
+            leave = after
+            after = lambda: self._request_leave_summary_provider(leave)
         draft = getattr(self, "_settings_drafts", {}).get(section)
         if draft and draft["saving"]:
             draft["after"] = after
@@ -3530,6 +3578,19 @@ class MeetingWindow:
         elif answer == "save":
             draft["after"] = after
             self._save_settings_section(section)
+
+    def _request_leave_summary_provider(self, after):
+        if getattr(self, "_summary_provider_saving", False):
+            self._summary_provider_after_save = after
+        elif not self._summary_provider_dirty():
+            after()
+        else:
+            answer = ui_theme.confirm_draft(self.window)
+            if answer == "discard":
+                self._discard_summary_provider()
+                after()
+            elif answer == "save" and self._summary_provider_save.cget("state") == "normal":
+                self._save_summary_provider(after)
 
     def _qa_never_save_changed(self):
         self.qa_mode.set("memory_only" if self.qa_never_save.get() else "explicit_save")

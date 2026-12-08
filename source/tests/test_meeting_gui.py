@@ -231,6 +231,68 @@ class SettingsPersistenceLogicTests(unittest.TestCase):
         after.assert_called_once_with()
         self.assertEqual(view.hotkey.get(), "")
 
+    def summary_view(self):
+        view = self.make_view()
+        state = {"provider": "local", "model": "", "localModel": "qwen3.5-2b-q4", "localModels": [
+            {"id": "qwen3.5-2b-q4", "label": "Balanced"},
+            {"id": "qwen3.5-4b-q4", "label": "Quality"},
+        ]}
+        view._summary_provider_state = state
+        view._summary_provider_busy = view._summary_provider_saving = False
+        view._summary_provider_pick = mock.Mock()
+        view._summary_provider_pick.current.return_value = 0
+        view._summary_provider_local_pick = mock.Mock()
+        view._summary_provider_local_pick.current.return_value = 1
+        view._summary_provider_model, view._summary_provider_status = Variable(), Variable()
+        view._summary_provider_key = mock.Mock()
+        view._summary_provider_save = mock.Mock()
+        view._summary_provider_save.cget.return_value = "normal"
+        view._sync_summary_provider_card = mock.Mock()
+        view.summary_provider_actions = mock.Mock()
+        view.summary_provider_actions.settings.return_value = state
+        view.summary_provider_actions.save.return_value = dict(state, localModel="qwen3.5-4b-q4")
+        return view
+
+    def test_summary_draft_restores_by_model_id_after_rebuild_without_reading_the_key(self):
+        view = self.summary_view()
+        drafts = view.capture_settings_drafts()
+        self.assertEqual(drafts["summary"], {"provider": "local", "localModel": "qwen3.5-4b-q4", "model": ""})
+        view._summary_provider_key.get.assert_not_called()
+
+        rebuilt = self.summary_view()
+        rebuilt._summary_provider_state = None
+        rebuilt._restored_settings_drafts = drafts
+        self.assertEqual(rebuilt.capture_settings_drafts()["summary"], drafts["summary"])
+        rebuilt._load_summary_provider()
+        operation, callback = rebuilt._submit.call_args.args[1:3]
+        callback(operation(), None)
+        rebuilt._summary_provider_local_pick.current.assert_called_with(1)
+        rebuilt._summary_provider_key.get.assert_not_called()
+        self.assertEqual(rebuilt.summary_model.get(), "qwen3.5-2b-q4")
+        self.assertTrue(rebuilt._summary_provider_dirty())
+
+    def test_leaving_recording_waits_for_summary_save_and_preserves_failed_draft(self):
+        view = self.summary_view()
+        after = mock.Mock()
+        with mock.patch("meeting_gui.ui_theme.confirm_draft", return_value=None):
+            view.request_leave_settings(after)
+        after.assert_not_called()
+        with mock.patch("meeting_gui.ui_theme.confirm_draft", return_value="save"):
+            view.request_leave_settings(after)
+        self.assertTrue(view._summary_provider_saving)
+        callback = view._submit.call_args.args[2]
+        callback(None, "synthetic persistence failure")
+        after.assert_not_called()
+        self.assertTrue(view._summary_provider_dirty())
+        with mock.patch("meeting_gui.ui_theme.confirm_draft", return_value="save"):
+            view.request_leave_settings(after)
+        operation, callback = view._submit.call_args.args[1:3]
+        after.assert_not_called()
+        callback(operation(), None)
+        after.assert_called_once_with()
+        self.assertFalse(view._summary_provider_saving)
+        self.assertEqual(view.summary_model.get(), "qwen3.5-4b-q4")
+
     def title_view(self):
         view = self.make_view()
         view.dirty, view.selected, view.detail_ready = True, "one", True

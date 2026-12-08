@@ -407,6 +407,26 @@ class ManagerLifecycleTests(unittest.TestCase):
         for window in (owner, replacement, root):
             window.destroy()
 
+    def test_preference_rebuild_waits_for_queued_summary_save(self):
+        from tests.test_meeting_gui import SettingsPersistenceLogicTests
+
+        owner = self._idle_owner()
+        self.addCleanup(owner.destroy)
+        app = self._resume_app(owner)
+        view = app._manager_meeting_view = SettingsPersistenceLogicTests().summary_view()
+        view.on_forms_settled = app._manager_forms_settled
+        view._save_summary_provider()
+        operation, callback = view._submit.call_args.args[1:3]
+        rebuild = mock.Mock()
+        app._before_manager_preference(rebuild)
+        rebuild.assert_not_called()
+        self.assertEqual(owner.tk.timers, {})
+        callback(operation(), None)
+        rebuild.assert_not_called()
+        owner.tk.run(next(iter(owner.tk.timers)))
+        rebuild.assert_called_once_with()
+        self.assertEqual(view.summary_model.get(), "qwen3.5-4b-q4")
+
     def test_actual_preference_completion_waits_for_later_recording_and_title_save_callbacks(self):
         from tests.test_meeting_gui import SettingsPersistenceLogicTests, Variable
         for preference in ("appearance", "language"):
