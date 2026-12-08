@@ -1,9 +1,11 @@
 import os
 import sys
+import threading
 import unittest
 from unittest import mock
 
 from pynput.keyboard import Key, KeyCode
+from pynput.mouse import Button
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -319,6 +321,14 @@ class ListenerFilterTests(unittest.TestCase):
         self.assertIs(kwargs["win32_event_filter"].__self__, monitor)
         self.assertNotIn("darwin_intercept", kwargs)
 
+    def test_regular_chords_do_not_start_a_pointer_listener(self):
+        monitor = self._monitor()
+        with mock.patch("pynput.keyboard.Listener"), mock.patch("pynput.mouse.Listener") as pointer:
+            monitor.start()
+            self.addCleanup(monitor.stop)
+
+        pointer.assert_not_called()
+
     def test_windows_filter_suppresses_all_parseable_final_key_events(self):
         final_keys = (
             ("main-row 1", "1", 0x31),
@@ -408,19 +418,108 @@ class RightControlMonitorTests(unittest.TestCase):
 
     def test_right_control_windows_shortcut_passes_through_and_cancels_instead_of_releasing(self):
         self.monitor._listener = mock.Mock()
-        for message, vk, key in (
+        events = (
             (0x100, 0xA3, Key.ctrl_r),
             (0x100, 0x43, KeyCode.from_char("c")),
             (0x101, 0x43, KeyCode.from_char("c")),
-            (0x100, 0xA3, Key.ctrl_r),
             (0x101, 0xA3, Key.ctrl_r),
-        ):
-            self.assertTrue(self.monitor._win32_filter(message, mock.Mock(vkCode=vk)))
-            handler = self.monitor._handle_press if message == 0x100 else self.monitor._handle_release
+        )
+        for message, vk, _ in events:
+            self.assertTrue(self.monitor._win32_filter(message, mock.Mock(vkCode=vk, flags=0)))
+        for message, _, key in events:
+            # Windows can deliver the deferred keyboard callbacks after the hooks.
+            handler = self.monitor._win32_press if message == 0x100 else self.monitor._win32_release
             handler(key)
 
         self.monitor._listener.suppress_event.assert_not_called()
         self.assertEqual(self.events, [("press", MODE_DICTATION), ("cancel", MODE_DICTATION)])
+
+    def test_windows_pointer_inputs_interrupt_before_deferred_keyboard_callbacks(self):
+        self.monitor._listener = mock.Mock()
+        self.monitor._pointer_listener = mock.Mock()
+        right_control = mock.Mock(vkCode=0xA3, flags=0)
+        for pointer_action in (
+            lambda: self.monitor._pointer_button(10, 10, Button.left, True),
+            lambda: self.monitor._pointer_scroll(10, 10, 0, 1),
+        ):
+            with self.subTest(pointer_action=pointer_action):
+                self.events.clear()
+                self.assertTrue(self.monitor._win32_filter(0x100, right_control))
+                self.assertIsNone(pointer_action())
+                self.assertTrue(self.monitor._win32_filter(0x101, right_control))
+                self.monitor._win32_press(Key.ctrl_r)
+                self.monitor._win32_release(Key.ctrl_r)
+                self.monitor._pointer_button(10, 10, Button.left, False)
+                self.assertEqual(self.events, [("press", MODE_DICTATION), ("cancel", MODE_DICTATION)])
+
+    def test_held_pointer_button_blocks_right_control_until_next_press(self):
+        self.monitor._pointer_listener = mock.Mock()
+        self.monitor._pointer_button(10, 10, Button.left, True)
+        self.monitor._handle_press(Key.ctrl_r)
+        self.monitor._pointer_button(10, 10, Button.left, False)
+        self.monitor._handle_press(Key.ctrl_r)
+        self.monitor._handle_release(Key.ctrl_r)
+        self.assertEqual(self.events, [])
+
+        self.monitor._handle_press(Key.ctrl_r)
+        self.monitor._handle_release(Key.ctrl_r)
+        self.assertEqual(self.events, [("press", MODE_DICTATION), ("release", MODE_DICTATION)])
+
+    def test_pointer_cancel_stays_after_press_callback_on_separate_threads(self):
+        self.monitor._pointer_listener = mock.Mock()
+        press_entered = threading.Event()
+        press_can_finish = threading.Event()
+        pointer_entered = threading.Event()
+
+        def on_press(mode):
+            press_entered.set()
+            if press_can_finish.wait(2):
+                self.events.append(("press", mode))
+
+        def click():
+            pointer_entered.set()
+            self.monitor._pointer_button(10, 10, Button.left, True)
+
+        self.monitor._on_press = on_press
+        keyboard = threading.Thread(target=self.monitor._handle_press, args=(Key.ctrl_r,), daemon=True)
+        pointer = threading.Thread(target=click, daemon=True)
+        keyboard.start()
+        try:
+            self.assertTrue(press_entered.wait(2))
+            pointer.start()
+            self.assertTrue(pointer_entered.wait(2))
+        finally:
+            press_can_finish.set()
+            keyboard.join(2)
+            if pointer.ident is not None:
+                pointer.join(2)
+        self.assertFalse(keyboard.is_alive() or pointer.is_alive())
+        self.assertEqual(self.events, [("press", MODE_DICTATION), ("cancel", MODE_DICTATION)])
+
+    def test_pointer_listener_is_passive_and_liveness_and_stop_cover_both_hooks(self):
+        with mock.patch("pynput.keyboard.Listener") as keyboard, mock.patch("pynput.mouse.Listener") as pointer:
+            self.monitor.start()
+            self.addCleanup(self.monitor.stop)
+        self.assertNotIn("suppress", pointer.call_args.kwargs)
+        self.assertTrue(self.monitor.is_alive())
+        pointer.return_value.is_alive.return_value = False
+        self.assertFalse(self.monitor.is_alive())
+
+        self.monitor.stop()
+        keyboard.return_value.stop.assert_called_once()
+        pointer.return_value.stop.assert_called_once()
+        self.assertFalse(self.monitor.is_alive())
+
+    def test_keyboard_start_failure_stops_pointer_listener(self):
+        with mock.patch("pynput.keyboard.Listener") as keyboard, mock.patch("pynput.mouse.Listener") as pointer:
+            keyboard.return_value.start.side_effect = RuntimeError("keyboard hook failed")
+            with self.assertRaisesRegex(RuntimeError, "keyboard hook failed"):
+                self.monitor.start()
+
+        pointer.return_value.start.assert_called_once()
+        pointer.return_value.stop.assert_called_once()
+        keyboard.return_value.stop.assert_called_once()
+        self.assertFalse(self.monitor.is_alive())
 
     def test_left_control_for_altgr_and_already_held_key_do_not_arm(self):
         for key in (Key.ctrl_l, Key.alt_gr):

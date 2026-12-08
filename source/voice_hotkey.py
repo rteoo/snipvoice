@@ -5,8 +5,10 @@ uses a dedicated observer: OS filters suppress only the final key of a
 configured chord so it does not type into the target. Each physical key press
 is reported once; the controller decides whether release ends the recording.
 Standalone Right Ctrl stays visible to the OS and cancels its voice action
-when used as part of another shortcut.
+when used with another key, a pointer button, or the scroll wheel.
 """
+
+import threading
 
 from pynput.keyboard import Key, KeyCode
 
@@ -158,6 +160,9 @@ _WIN32_VK_NAMES = {
     0xDE: "'",
 }
 
+_WIN32_RIGHT_CONTROL = 0xA3
+_WIN32_INJECTED_FLAGS = 0x12
+_WIN32_KEYDOWN_MESSAGES = frozenset({0x0100, 0x0104})
 _WIN32_KEYUP_MESSAGES = frozenset({0x0101, 0x0105})
 _SUPPORTED_SINGLE_KEYS = frozenset(
     name for name in _WIN32_VK_NAMES.values() if len(name) == 1
@@ -285,14 +290,17 @@ class VoiceHotkeyMonitor:
         self._on_release = on_release
         self._on_escape = on_escape
         self._on_cancel = on_cancel
+        self._event_lock = threading.RLock()
         self._held = set()
         self._keys_down = set()
+        self._buttons_down = set()
         self._pressed_keys = set()
         self._standalone_mode = self._mode_for_key(RIGHT_CONTROL_KEY)
         self._active_mode = None
         self._darwin_suppressed_key = None
         self._win32_suppressed_key = None
         self._listener = None
+        self._pointer_listener = None
         self._passthrough_state = passthrough_state
         self._passthrough_epoch = None
 
@@ -304,14 +312,15 @@ class VoiceHotkeyMonitor:
         """
         if self._passthrough_state is None:
             return False
-        epoch, editing = self._passthrough_state()
-        if epoch != self._passthrough_epoch:
-            self._held.clear()
-            self._pressed_keys.clear()
-            self._active_mode = None
-            self._darwin_suppressed_key = None
-            self._win32_suppressed_key = None
-            self._passthrough_epoch = epoch
+        with self._event_lock:
+            epoch, editing = self._passthrough_state()
+            if epoch != self._passthrough_epoch:
+                self._held.clear()
+                self._pressed_keys.clear()
+                self._active_mode = None
+                self._darwin_suppressed_key = None
+                self._win32_suppressed_key = None
+                self._passthrough_epoch = epoch
         return bool(editing)
 
     def start(self):
@@ -326,6 +335,9 @@ class VoiceHotkeyMonitor:
         system = current_os()
         if system == "windows":
             kwargs["win32_event_filter"] = self._win32_filter
+            if self._standalone_mode is not None:
+                kwargs["on_press"] = self._win32_press
+                kwargs["on_release"] = self._win32_release
         elif system == "darwin":
             kwargs["on_press"] = self._darwin_press
             kwargs["on_release"] = self._darwin_release
@@ -333,22 +345,42 @@ class VoiceHotkeyMonitor:
         # Linux deliberately stays listen-only: it has no selective global
         # filter in pynput, and suppressing the whole listener would swallow
         # ordinary typing.
-        self._listener = keyboard.Listener(**kwargs)
-        self._listener.start()
+        try:
+            self._listener = keyboard.Listener(**kwargs)
+            if self._standalone_mode is not None:
+                from pynput import mouse
+
+                self._pointer_listener = mouse.Listener(
+                    on_click=self._pointer_button, on_scroll=self._pointer_scroll,
+                )
+                self._pointer_listener.start()
+            self._listener.start()
+        except Exception:
+            self.stop()
+            raise
 
     def is_alive(self):
-        return self._listener is not None and self._listener.is_alive()
+        listener = self._listener
+        pointer_listener = self._pointer_listener
+        return listener is not None and listener.is_alive() and (
+            self._standalone_mode is None or pointer_listener is not None and pointer_listener.is_alive()
+        )
 
     def stop(self):
-        listener = self._listener
-        self._listener = None
-        self._held.clear()
-        self._keys_down.clear()
-        self._pressed_keys.clear()
-        self._active_mode = None
-        self._darwin_suppressed_key = None
-        self._win32_suppressed_key = None
-        if listener is not None:
+        with self._event_lock:
+            listeners = (self._listener, self._pointer_listener)
+            self._listener = None
+            self._pointer_listener = None
+            self._held.clear()
+            self._keys_down.clear()
+            self._buttons_down.clear()
+            self._pressed_keys.clear()
+            self._active_mode = None
+            self._darwin_suppressed_key = None
+            self._win32_suppressed_key = None
+        for listener in listeners:
+            if listener is None:
+                continue
             try:
                 listener.stop()
             except Exception:
@@ -379,27 +411,18 @@ class VoiceHotkeyMonitor:
         return vk if vk is not None else name
 
     def _handle_press(self, key, injected=False):
+        with self._event_lock:
+            self._key_pressed(key, injected)
+
+    def _key_pressed(self, key, injected, *, track_standalone=True):
         editing = self._passes_through()
         name = _key_name(key)
         if self._standalone_mode is not None and injected and name == RIGHT_CONTROL_KEY:
             return
-        standalone_press = False
-        if self._standalone_mode is not None and not injected:
-            standalone_press = name == RIGHT_CONTROL_KEY and not self._keys_down
-            self._keys_down.add(self._physical_key(key, name))
+        if track_standalone and self._standalone_mode is not None and not injected:
+            self._track_standalone_press(self._physical_key(key, name), name == RIGHT_CONTROL_KEY, editing)
         if editing:
             return
-        if standalone_press and self._active_mode is None and not self._held:
-            self._held.add(name)
-            self._active_mode = self._standalone_mode
-            self._on_press(self._active_mode)
-            return
-        if (not injected and name != RIGHT_CONTROL_KEY and self._active_mode is not None
-                and self._active_mode == self._standalone_mode):
-            mode = self._active_mode
-            self._active_mode = None
-            if self._on_cancel is not None:
-                self._on_cancel(mode)
         if name in {self.dictation_chord.key, self.command_chord.key, "esc", "escape"}:
             if name in self._pressed_keys:
                 return
@@ -428,12 +451,16 @@ class VoiceHotkeyMonitor:
         self._on_press(mode)
 
     def _handle_release(self, key, injected=False):
+        with self._event_lock:
+            self._key_released(key, injected)
+
+    def _key_released(self, key, injected, *, track_standalone=True):
         editing = self._passes_through()
         name = _key_name(key)
         if self._standalone_mode is not None and injected and name == RIGHT_CONTROL_KEY:
             return
-        if self._standalone_mode is not None and not injected:
-            self._keys_down.discard(self._physical_key(key, name))
+        if track_standalone and self._standalone_mode is not None and not injected:
+            self._track_standalone_release(self._physical_key(key, name), name == RIGHT_CONTROL_KEY, editing)
         if editing:
             return
         self._pressed_keys.discard(name)
@@ -442,6 +469,8 @@ class VoiceHotkeyMonitor:
         if self._active_mode is None:
             return
         chord = self._chord_for_mode(self._active_mode)
+        if chord.is_standalone:
+            return
         modifier = "ctrl" if name == RIGHT_CONTROL_KEY else name
         modifier_released = modifier in chord.modifiers and modifier not in self._held
         if modifier == "ctrl" and RIGHT_CONTROL_KEY in self._held:
@@ -450,6 +479,52 @@ class VoiceHotkeyMonitor:
             mode = self._active_mode
             self._active_mode = None
             self._on_release(mode)
+
+    def _track_standalone_press(self, key, right_control, editing):
+        solo = not self._keys_down and not self._buttons_down
+        self._keys_down.add(key)
+        if editing:
+            return
+        if right_control:
+            if solo and self._active_mode is None:
+                self._active_mode = self._standalone_mode
+                self._on_press(self._active_mode)
+        else:
+            self._interrupt_standalone()
+
+    def _track_standalone_release(self, key, right_control, editing):
+        self._keys_down.discard(key)
+        if not editing and right_control and self._active_mode == self._standalone_mode:
+            mode = self._active_mode
+            self._active_mode = None
+            self._on_release(mode)
+
+    def _interrupt_standalone(self):
+        if self._active_mode is not None and self._active_mode == self._standalone_mode:
+            mode = self._active_mode
+            self._active_mode = None
+            if self._on_cancel is not None:
+                self._on_cancel(mode)
+
+    def _pointer_button(self, _x, _y, button, pressed, injected=False):
+        if injected:
+            return
+        with self._event_lock:
+            if self._pointer_listener is None:
+                return
+            if pressed:
+                self._buttons_down.add(button)
+                if not self._passes_through():
+                    self._interrupt_standalone()
+            else:
+                self._buttons_down.discard(button)
+
+    def _pointer_scroll(self, _x, _y, _dx, _dy, injected=False):
+        if injected:
+            return
+        with self._event_lock:
+            if self._pointer_listener is not None and not self._passes_through():
+                self._interrupt_standalone()
 
     def _chord_for_mode(self, mode):
         return self.command_chord if mode == MODE_COMMAND else self.dictation_chord
@@ -538,9 +613,11 @@ class VoiceHotkeyMonitor:
 
     def _win32_filter(self, msg, data):
         # Swallow only the final key of an armed chord so it does not type.
+        vk = getattr(data, "vkCode", None)
+        if self._standalone_mode is not None and isinstance(vk, int):
+            self._win32_track_standalone(msg, data, vk)
         if self._passes_through():
             return True
-        vk = getattr(data, "vkCode", None)
         name = _WIN32_VK_NAMES.get(vk) if isinstance(vk, int) else None
         listener = self._listener
         if listener is None or name is None:
@@ -560,3 +637,27 @@ class VoiceHotkeyMonitor:
             except Exception:
                 pass
         return True
+
+    def _win32_press(self, key, injected=False):
+        with self._event_lock:
+            self._key_pressed(key, injected, track_standalone=False)
+
+    def _win32_release(self, key, injected=False):
+        with self._event_lock:
+            self._key_released(key, injected, track_standalone=False)
+
+    def _win32_track_standalone(self, msg, data, vk):
+        # Pynput queues Windows keyboard callbacks but delivers mouse
+        # callbacks in the OS hook. Observe solo gestures at that same stage,
+        # while regular keyboard chords still use the ordered keyboard queue.
+        if data.flags & _WIN32_INJECTED_FLAGS:
+            return
+        with self._event_lock:
+            if self._listener is None:
+                return
+            editing = self._passes_through()
+            right_control = vk == _WIN32_RIGHT_CONTROL
+            if msg in _WIN32_KEYDOWN_MESSAGES:
+                self._track_standalone_press(vk, right_control, editing)
+            elif msg in _WIN32_KEYUP_MESSAGES:
+                self._track_standalone_release(vk, right_control, editing)
