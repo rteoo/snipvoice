@@ -11,6 +11,7 @@ import { ModelsSettings } from "./settings-models";
 import { PrivacySettings } from "./settings-privacy";
 import { RecordingSettings } from "./settings-recording";
 import { DictationSettings } from "./dictation-settings";
+import "../styles/settings.css";
 
 const APPEARANCES: [Appearance, () => string, () => string][] = [
   ["dark", () => tr("Escuro"), () => tr("Tema escuro fixo.")],
@@ -56,7 +57,7 @@ export class SettingsPage {
     language.addEventListener("change", () => void this.setLanguage(language));
     this.general = h(
       "div",
-      { class: "stack" },
+      { class: "stack settings-grid settings-general" },
       h(
         "div",
         { class: "card stack-sm" },
@@ -161,9 +162,9 @@ export class SettingsPage {
   }
 
   private async setLanguage(select: HTMLSelectElement): Promise<void> {
-    if (this.recording.dirty || this.privacy.dirty) {
+    if (this.dictation.dirty || this.recording.dirty || this.privacy.dirty) {
       select.value = this.hello.language;
-      this.messages.fail(tr("Alterações não salvas"), tr("Salve ou descarte Gravação e Privacidade antes de trocar o idioma; a janela é reconstruída."), { tone: "warning" });
+      this.messages.fail(tr("Alterações não salvas"), tr("Salve ou descarte as alterações antes de trocar o idioma; a janela é reconstruída."), { tone: "warning" });
       return;
     }
     select.disabled = true;

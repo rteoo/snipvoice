@@ -173,6 +173,7 @@ class DictationProjectionTests(unittest.TestCase):
         controller._session_generation = 0
         controller._capture_starting = False
         controller._meeting_token = None
+        controller._preparation = None
         controller._disable_requested = False
         controller._shutdown = threading.Event()
         controller._state = STATE_IDLE
@@ -503,6 +504,97 @@ class ControllerTests(unittest.TestCase):
             lambda: compile_trigger_index({"xadds": "hi"}),
         )
         self.addCleanup(self.controller.shutdown)
+
+    def test_first_download_does_not_reserve_the_audio_lane(self):
+        controller = self.controller
+        captured = []
+
+        def download(_profile, *, progress, cancel_event):
+            progress(50, 100)
+            snapshot = controller.status_snapshot()
+            self.assertEqual(snapshot["state"], STATE_LOADING)
+            self.assertEqual(snapshot["download_done"], 50)
+            self.assertFalse(cancel_event.is_set())
+            captured.append(controller.reserve_for_meeting())
+
+        with mock.patch.object(controller._provider, "download_profile", side_effect=download), \
+                mock.patch.object(controller._provider, "prepare") as native_load:
+            controller.prepare_dictation()
+            self.assertTrue(controller.status_snapshot()["meeting_busy"])
+            native_load.assert_not_called()
+            controller.release_meeting(captured[0])
+        self.assertEqual(controller.state, STATE_IDLE)
+        self.assertFalse(native_load.call_args.kwargs["allow_download"])
+
+    def test_recording_waits_for_initial_native_loading_to_settle(self):
+        controller = self.controller
+        loading, resume_load, waiting = (threading.Event() for _ in range(3))
+        tokens = []
+
+        def load(*_args, **_kwargs):
+            loading.set()
+            if not resume_load.wait(3):
+                raise AssertionError("Synthetic native load did not settle")
+
+        setup = threading.Thread(target=controller.prepare_dictation)
+        capture = threading.Thread(target=lambda: tokens.append(controller.reserve_for_meeting()))
+        with mock.patch.object(controller._provider, "download_profile"), \
+                mock.patch.object(controller._provider, "prepare", side_effect=load):
+            setup.start()
+            try:
+                self.assertTrue(loading.wait(2))
+                native_loaded = controller._initial_native_load
+                original_wait = native_loaded.wait
+
+                def wait(timeout):
+                    waiting.set()
+                    return original_wait(timeout)
+
+                with mock.patch.object(native_loaded, "wait", side_effect=wait):
+                    capture.start()
+                    self.assertTrue(waiting.wait(2))
+                    self.assertFalse(tokens)
+            finally:
+                resume_load.set()
+                setup.join(3)
+                if capture.ident is not None:
+                    capture.join(3)
+            self.assertFalse(setup.is_alive() or capture.is_alive())
+            self.assertEqual(len(tokens), 1)
+            self.assertTrue(controller.status_snapshot()["meeting_busy"])
+            controller.release_meeting(tokens[0])
+
+    def test_failed_setup_keeps_dictation_enabled_for_one_click_retry(self):
+        controller = self.controller
+        with mock.patch.object(controller._provider, "download_profile", side_effect=OSError("synthetic offline")):
+            controller.prepare_dictation()
+        snapshot = controller.status_snapshot()
+        self.assertTrue(snapshot["enabled"])
+        self.assertTrue(snapshot["load_failed"])
+        self.assertEqual(snapshot["state"], STATE_UNAVAILABLE)
+        self.assertIn("Verifique sua conexão", self.notify.call_args.args[0])
+        with mock.patch.object(controller._provider, "download_profile"), \
+                mock.patch.object(controller._provider, "prepare") as native_load:
+            controller.prepare_dictation()
+        self.assertFalse(controller.status_snapshot()["load_failed"])
+        self.assertEqual(controller.state, STATE_IDLE)
+        self.assertFalse(native_load.call_args.kwargs["allow_download"])
+
+    def test_cancelled_setup_cannot_overwrite_a_reenabled_attempt(self):
+        controller = self.controller
+        controller.task_runner = runner = mock.Mock()
+        controller.prepare_dictation()
+        previous = runner.start.call_args.args[1]
+        controller.disable()
+        self.assertTrue(previous[1].is_set())
+        controller.prepare_dictation()
+        current = runner.start.call_args.args[1]
+        controller._finish_dictation_preparation(previous, "Old synthetic failure")
+        self.assertIs(controller._preparation, current)
+        snapshot = controller.status_snapshot()
+        self.assertTrue(snapshot["enabled"])
+        self.assertEqual(snapshot["state"], STATE_LOADING)
+        self.assertFalse(snapshot["load_failed"])
 
     def _ready(self):
         with mock.patch("voice_support.model_is_installed", return_value=True), \

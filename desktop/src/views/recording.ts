@@ -75,13 +75,20 @@ export class RecordingPage {
     system: { enabled: true, selection: { mode: "default", default_role: "multimedia" } },
   };
   private readonly title = h("input", { attrs: { type: "text", maxlength: 400, id: "recording-title", autocomplete: "off" } });
-  private readonly sourceRows = h("div", { class: "stack" });
+  private readonly sourceRows = h("div", { class: "source-grid" });
+  private readonly sourceDetails = h("details", { class: "source-details" });
   private readonly status = h("span", { class: "status-chip" });
+  private readonly elapsed = h("span", { class: "recording-clock", attrs: { role: "timer", "aria-label": tr("Duração") } });
   private readonly transport = h("div", { class: "btn-row" });
+  private readonly startButton = button(tr("Iniciar gravação"), () => void this.start(), "primary");
+  private readonly chord = h("span", { class: "kbd" });
+  private readonly stopButton = button(tr("Parar e salvar"), () => void this.command("recording.stop", tr("Não foi possível parar a gravação")), "primary");
+  private readonly pauseButton = button(tr("Pausar"), () => void this.command(this.view?.paused ? "recording.resume" : "recording.pause", tr("Não foi possível pausar a gravação")));
+  private readonly interruptButton = button(tr("Interromper e gravar"), () => void this.interruptAndRecord());
   private readonly blocked = h("p", { class: "caption" });
   private readonly lostSlot = h("div");
   private readonly exportProgress = h("progress", { attrs: { max: 100 } });
-  private readonly meters = h("div", { class: "stack" });
+  private readonly meters = h("div", { class: "source-grid" });
   private readonly waveform = h("canvas", { class: "waveform", attrs: { height: 120, "aria-hidden": "true" } });
   private readonly previewButton = button(tr("Testar fontes"), () => void this.preview());
   private busy = false;
@@ -95,7 +102,17 @@ export class RecordingPage {
   constructor(private readonly bridge: Bridge) {
     this.readiness = new ReadinessStrip(bridge, this.messages, { navigate: (destination, detail) => this.onNavigate(destination, detail) });
     this.title.placeholder = tr("Opcional");
+    this.startButton.append(this.chord);
+    this.transport.append(this.startButton, this.stopButton, this.pauseButton, this.interruptButton);
+    this.renderTransport();
     this.exportProgress.hidden = true;
+    this.sourceDetails.append(
+      h("summary", { text: tr("Título e fontes de áudio") }),
+      h("div", { class: "stack-sm" },
+        h("label", { class: "field", attrs: { for: "recording-title" } }, h("span", { text: tr("Título da gravação") }), this.title),
+        this.sourceRows,
+        h("div", { class: "btn-row" }, this.previewButton, button(tr("Atualizar dispositivos"), () => void this.refreshDevices(true), "quiet"))),
+    );
     this.element = h(
       "section",
       { class: "page", attrs: { "aria-labelledby": "recording-heading" } },
@@ -103,36 +120,24 @@ export class RecordingPage {
       this.messages.element,
       h(
         "div",
-        { class: "page-body recording-grid" },
+        { class: "page-body" },
         h(
           "div",
-          { class: "stack" },
+          { class: "recording-workspace stack" },
           h(
             "div",
-            { class: "card stack" },
-            h("h2", { text: tr("Fontes") }),
-            h("label", { class: "field", attrs: { for: "recording-title" } }, h("span", { text: tr("Título da gravação") }), this.title),
-            this.sourceRows,
-            h("div", { class: "btn-row" }, button(tr("Atualizar dispositivos"), () => void this.refreshDevices(true)), this.previewButton),
+            { class: "card stack monitor" },
+            h("div", { class: "monitor-state" }, h("div", { class: "monitor-time" }, this.status, this.elapsed), this.transport),
+            this.blocked, this.exportProgress, this.lostSlot, this.waveform, this.meters,
+            this.sourceDetails,
           ),
           this.readiness.element,
-        ),
-        h(
-          "div",
-          { class: "card stack monitor" },
-          this.lostSlot,
-          h("div", { class: "monitor-state" }, this.status, this.transport),
-          this.blocked,
-          this.exportProgress,
-          this.meters,
-          this.waveform,
         ),
       ),
     );
     this.element.querySelector("h1")?.setAttribute("id", "recording-heading");
     bridge.on<RecordingView>("recording.state", (view) => this.render(view));
     bridge.on<{ origin: string }>("recording.requestStart", () => void this.start());
-    bridge.on("voice.state", () => this.readiness.refresh());
     this.readiness.refresh();
     this.renderSources();
     void this.refreshDevices(false);
@@ -160,6 +165,7 @@ export class RecordingPage {
 
   private renderSources(): void {
     const capturing = this.view?.capturing ?? false;
+    const focusId = this.sourceRows.contains(document.activeElement) ? document.activeElement?.id : "";
     replace(
       this.sourceRows,
       ...TRACKS.map((track) => {
@@ -171,8 +177,9 @@ export class RecordingPage {
         check.addEventListener("change", () => {
           choice.enabled = check.checked;
           this.renderSources();
+          this.renderMeters();
         });
-        const select = h("select", { attrs: { id, "aria-describedby": `${id}-hint` } });
+        const select = h("select", { attrs: { id, "aria-labelledby": `${id}-label`, "aria-describedby": `${id}-hint` } });
         const options = endpointOptions(this.devices ?? [], track, choice.selection);
         options.forEach((option, index) => {
           const node = h("option", { text: option.label, attrs: { value: index } });
@@ -184,17 +191,20 @@ export class RecordingPage {
           const option = options[Number(select.value)];
           if (option) choice.selection = option.selection;
           this.renderSources();
+          this.renderMeters();
         });
         const [hint, warning] = endpointHint(this.devices, track, choice);
+        if (warning && !capturing) this.sourceDetails.open = true;
         return h(
           "div",
           { class: "field" },
-          h("label", { class: "switch", attrs: { for: `${id}-on` } }, check, h("span", { text: track === "microphone" ? tr("Microfone") : tr("Áudio do sistema") })),
+          h("label", { class: "switch", attrs: { for: `${id}-on` } }, check, h("span", { text: track === "microphone" ? tr("Microfone") : tr("Áudio do sistema"), attrs: { id: `${id}-label` } })),
           select,
           h("small", { class: warning ? "text-warning" : "", text: hint, attrs: { id: `${id}-hint` } }),
         );
       }),
     );
+    if (focusId) this.sourceRows.querySelector<HTMLElement>(`#${CSS.escape(focusId)}`)?.focus();
   }
 
   private sources(): Record<Track, SourceChoice> {
@@ -278,7 +288,9 @@ export class RecordingPage {
     if (this.view?.processing !== view.processing || this.view?.state !== view.state) this.readiness.refresh();
     this.view = view;
     this.status.className = `status-chip ${toneClass(view.tone)}`;
-    this.status.textContent = view.status;
+    this.status.textContent = view.status.split(" · ").filter((part) => part !== view.elapsed).join(" · ");
+    this.elapsed.textContent = view.elapsed;
+    this.title.disabled = view.capturing;
     if (wasCapturing !== view.capturing) this.renderSources();
     this.previewButton.disabled = view.capturing || view.previewing || this.previewRunning;
     this.renderTransport();
@@ -299,10 +311,7 @@ export class RecordingPage {
             h("span", { class: "title-line", text: tr("Sem áudio de {source}", { source: lost.label.toLowerCase() }) }),
             h("p", { text: tr("A gravação continua e retoma sozinha quando o áudio voltar.") }),
           ),
-          button(tr("Trocar dispositivo"), () => {
-            document.getElementById(`source-${lost.track}`)?.focus();
-            this.messages.say(tr("Trocar o dispositivo vale a partir da próxima gravação. Para continuar agora, reconecte o dispositivo."));
-          }),
+          h("p", { class: "caption", text: tr("Trocar o dispositivo vale a partir da próxima gravação. Para continuar agora, reconecte o dispositivo.") }),
         ),
       ),
     );
@@ -311,7 +320,7 @@ export class RecordingPage {
       if (view.export.percent === null) this.exportProgress.removeAttribute("value");
       else this.exportProgress.value = view.export.percent;
     }
-    replace(this.meters, ...TRACKS.map((track) => this.meter(track, view.tracks[track])));
+    this.renderMeters();
     this.waveform.hidden = !(view.capturing || view.previewing);
     if (!this.waveform.hidden) this.drawWaveform(view);
     this.onChange();
@@ -319,39 +328,39 @@ export class RecordingPage {
 
   private renderTransport(): void {
     const view = this.view;
-    const buttons: HTMLButtonElement[] = [];
-    if (view?.canStop) {
-      const stop = button(tr("Parar e salvar"), () => void this.command("recording.stop", tr("Não foi possível parar a gravação")), "primary");
-      buttons.push(stop);
-      if (view.canPause) {
-        buttons.push(
-          button(view.paused ? tr("Retomar") : tr("Pausar"), () =>
-            void this.command(view.paused ? "recording.resume" : "recording.pause", tr("Não foi possível pausar a gravação")),
-          ),
-        );
-      }
-    } else {
-      const start = button(tr("Iniciar gravação"), () => void this.start(), "primary");
-      if (view?.hotkey) start.append(h("span", { class: "kbd", text: view.hotkey }));
-      start.disabled = this.busy || !view?.canStart;
-      buttons.push(start);
-      if (view?.canInterrupt) buttons.push(button(tr("Interromper e gravar"), () => void this.interruptAndRecord()));
-    }
-    replace(this.transport, ...buttons);
+    this.startButton.hidden = Boolean(view?.canStop);
+    this.startButton.disabled = this.busy || !view?.canStart;
+    this.chord.hidden = !view?.hotkey;
+    this.chord.textContent = view?.hotkey ?? "";
+    this.stopButton.hidden = !view?.canStop;
+    this.pauseButton.hidden = !view?.canStop || !view.canPause;
+    this.pauseButton.textContent = view?.paused ? tr("Retomar") : tr("Pausar");
+    this.interruptButton.hidden = !view?.canInterrupt || Boolean(view?.canStop);
     const reason = view && !view.capturing && !view.canStart ? view.hold || (view.startBlocker ? tr("Aguardando {job}.", { job: view.startBlocker }) : "") : "";
     this.blocked.textContent = reason;
     this.blocked.hidden = !reason;
   }
 
-  private meter(source: Track, track: TrackView): HTMLElement {
+  private renderMeters(): void {
+    const view = this.view;
+    if (!view) return;
+    replace(this.meters, ...TRACKS.map((source) => this.meter(source, view.tracks[source], view.capturing || view.previewing)));
+  }
+
+  private meter(source: Track, track: TrackView, monitoring: boolean): HTMLElement {
     const fill = h("div", { class: "meter-fill" });
     fill.style.width = `${Math.round(track.level * 100)}%`;
+    const choice = this.choices[source];
+    const selection = choice.selection;
+    const sourceLabel = !choice.enabled ? tr("Desativado")
+      : selection.mode === "manual" ? this.devices?.find((device) => device.id === selection.endpoint_id)?.name ?? tr("Dispositivo selecionado indisponível")
+      : selection.default_role === "communications" ? tr("Padrão para chamadas") : tr("Padrão do sistema");
     return h(
       "div",
       { class: "meter", attrs: { "data-source": source } },
-      h("div", { class: "btn-row meter-head" }, h("span", { text: track.label }), h("span", { class: "caption", text: track.reading })),
+      h("div", { class: "btn-row meter-head" }, h("span", { text: track.label }), h("span", { class: "caption", text: monitoring ? track.reading : sourceLabel })),
       h("div", { class: "meter-track", attrs: { role: "meter", "aria-label": track.label, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(track.level * 100) } }, fill),
-      track.health ? h("small", { class: `caption ${toneText(track.tone)}`, text: track.health }) : null,
+      monitoring && track.health ? h("small", { class: `caption ${toneText(track.tone)}`, text: track.health }) : null,
     );
   }
 

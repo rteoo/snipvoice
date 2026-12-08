@@ -53,7 +53,7 @@ export interface RecordingView {
 }
 
 export interface ReadinessRow {
-  key: "startup" | "inventory" | "transcription" | "summary" | "job" | "attention" | "dictation" | "healthy";
+  key: "startup" | "job" | "attention" | "unavailable";
   tone: Tone;
   text: string;
   action: string;
@@ -174,6 +174,7 @@ export interface ChatAnswer {
 export interface FilesView {
   final: { format: string; size: string } | null;
   canPrepare: boolean;
+  canTranscribe: boolean;
 }
 
 export type SaveResult = { saved: false } | { saved: true; name: string };

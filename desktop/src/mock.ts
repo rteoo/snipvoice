@@ -205,11 +205,12 @@ export class MockTransport implements Transport {
         return { cancelled: Boolean(cancel) };
       }
       case "library.files":
-        return params.id === "s3" ? { final: null, canPrepare: true } : { final: { format: "MP3", size: "24,1 MB" }, canPrepare: false };
+        return params.id === "s3" ? { final: null, canPrepare: true, canTranscribe: true } : { final: { format: "MP3", size: "24,1 MB" }, canPrepare: false, canTranscribe: true };
       case "library.exportText":
       case "library.exportAudio":
         return { saved: true, name: params.format === "text" ? "transcricao.txt" : params.format === "markdown" ? "transcricao.md" : "gravacao.mp3" };
       case "library.prepareAudio":
+      case "library.transcribe":
         return { accepted: true };
       case "library.importAudio":
         return { id: null };
@@ -348,7 +349,6 @@ export class MockTransport implements Transport {
         return { status: "removed", message: "Item removido." };
       case "recording.readiness":
         return { rows: [
-          { key: "summary", tone: "warning", text: "Sem modelo de resumo instalado.", action: "Ver modelos" },
           { key: "attention", tone: "warning", text: "Gravações com problemas nesta página: 1", action: "Ver" },
         ], attentionId: "s3" };
       case "library.play":

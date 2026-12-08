@@ -16,7 +16,7 @@ export function saveBar(state: { dirty: boolean; saving: boolean; receipt: strin
 }
 
 export class RecordingSettings {
-  readonly element = h("div", { class: "stack" });
+  readonly element = h("div", { class: "stack settings-grid settings-recording" });
   private view: RecordingSettingsView | null = null;
   private draft: RecordingValues | null = null;
   private destinationLabel = "";
@@ -76,7 +76,7 @@ export class RecordingSettings {
       draft.language = value;
       this.render();
     });
-    const summaries = view.summaryModels.map((model) => ({ id: model.id, label: model.installed ? model.label : `${model.label} · ${tr("Não baixado")}` }));
+    const summaries = view.summaryModels.map((model) => ({ id: model.id, label: model.label }));
     const summary = select("recording-summary", summaries, draft.summaryModel, (value) => {
       draft.summaryModel = value;
       this.render();
@@ -97,17 +97,22 @@ export class RecordingSettings {
       draft.voiceBoost = boost.checked;
       this.renderBar();
     });
+    const advanced = h("details", { class: "settings-advanced" },
+      h("summary", { text: tr("Opções avançadas de modelos") }),
+      h("label", { class: "field" }, h("span", { text: tr("Modelo de transcrição local") }), profile),
+      h("label", { class: "field" }, h("span", { text: tr("Modelo de resumo local") }), summary),
+    );
+    advanced.open = this.element.querySelector<HTMLDetailsElement>(".settings-advanced")?.open ?? false;
     replace(
       this.element,
       h(
         "section",
         { class: "card stack-sm" },
         h("h2", { text: tr("Padrões de gravação") }),
-        h("p", { class: "caption", text: tr("Escolha os modelos, o idioma e o atalho usados em novas gravações.") }),
-        h("label", { class: "field" }, h("span", { text: tr("Modelo de transcrição local") }), profile),
+        h("p", { class: "caption", text: tr("Defina o idioma e o atalho usados em novas gravações.") }),
         h("label", { class: "field" }, h("span", { text: tr("Idioma") }), language),
         h("label", { class: "field" }, h("span", { text: tr("Atalho de gravação (opcional)") }), hotkey),
-        h("label", { class: "field" }, h("span", { text: tr("Modelo de resumo local") }), summary),
+        advanced,
       ),
       h(
         "section",
@@ -119,7 +124,6 @@ export class RecordingSettings {
           h("span", { text: tr("Pasta dos arquivos finais") }),
           h("div", { class: "path-row" }, destination, button(tr("Escolher…"), () => void this.chooseDestination()), button(tr("Usar padrão"), () => this.useDefaultDestination(), "quiet")),
         ),
-        h("p", { class: "caption", text: tr("Transcrição e resumo são gerados automaticamente com os modelos instalados.") }),
         h("label", { class: "check" }, boost, h("span", { text: tr("Ajustar volume do microfone no áudio final") })),
         h("p", { class: "caption", text: tr("Configurações valem para a próxima gravação. A pasta local padrão fica ao lado da biblioteca.\nO sistema inclui todos os sons do dispositivo escolhido. Use fones para reduzir duplicação acústica.") }),
       ),

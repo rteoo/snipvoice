@@ -10,7 +10,7 @@ import { TrashCleanupCard } from "./trash";
 type Draft = Omit<PrivacyView, "generation">;
 
 export class PrivacySettings {
-  readonly element = h("div", { class: "stack" });
+  readonly element = h("div", { class: "stack settings-grid settings-privacy" });
   private view: PrivacyView | null = null;
   private draft: Draft | null = null;
   private saving = false;
@@ -84,15 +84,22 @@ export class PrivacySettings {
       this.renderBar();
     });
     const focused = this.element.contains(document.activeElement) ? document.activeElement?.id : "";
+    const trash = h("details", { class: "settings-trash" }, h("summary", { text: tr("Gravações excluídas") }), this.trash.element);
+    trash.open = this.element.querySelector<HTMLDetailsElement>(".settings-trash")?.open ?? false;
     replace(
       this.element,
       h(
         "section",
         { class: "card stack-sm" },
-        h("h2", { text: tr("Privacidade e retenção local") }),
+        h("h2", { text: tr("Aviso de gravação") }),
         h("p", { class: "caption", text: tr("O SnipVoice só grava quando você inicia. Estas opções ficam neste computador.") }),
         h("div", { class: "check-row" }, h("label", { class: "check" }, check("privacy-notice", draft.noticeEnabled, (value) => (draft.noticeEnabled = value)), h("span", { text: tr("Mostrar um aviso antes de cada gravação, em") })), noticeLanguage),
         h("p", { class: "caption", text: tr("Um texto para ler ou colar na chamada avisando que a reunião será gravada.") }),
+      ),
+      h(
+        "section",
+        { class: "card stack-sm" },
+        h("h2", { text: tr("Privacidade e retenção local") }),
         h(
           "div",
           { class: "check-row" },
@@ -112,7 +119,7 @@ export class PrivacySettings {
         h("p", { class: "caption", text: tr("Apagar não garante eliminação forense em SSDs, e cópias que você exportou para outras pastas não são afetadas.") }),
       ),
       h("div", { class: "save-slot" }),
-      this.trash.element,
+      trash,
     );
     if (focused) this.element.querySelector<HTMLElement>(`#${focused}`)?.focus();
     this.renderBar();

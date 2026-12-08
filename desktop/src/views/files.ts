@@ -49,7 +49,9 @@ export class FilesPanel {
     );
     const download = button(tr("Baixar áudio final…"), () => void this.save("library.exportAudio", {}, (name) => tr("Áudio final salvo como {name}.", { name })), "primary");
     download.disabled = this.busy || !view?.final;
-    const prepare = view?.canPrepare ? button(tr("Preparar áudio final"), () => void this.prepare()) : null;
+    const prepare = view?.canPrepare ? button(tr("Preparar áudio final"), () => void this.processAudio("library.prepareAudio")) : null;
+    const transcribe = view?.canTranscribe ? button(tr("Transcrever áudio"), () => void this.processAudio("library.transcribe")) : null;
+    if (transcribe) transcribe.disabled = this.busy;
     if (prepare) prepare.disabled = this.busy;
     for (const control of [markdown, text]) control.disabled = this.busy;
     const remove = button(tr("Excluir gravação…"), () => this.onDelete(), "danger");
@@ -62,7 +64,7 @@ export class FilesPanel {
     replace(
       this.element,
       h("section", { class: "card stack-sm" }, h("h3", { text: tr("Exportar texto") }), timestamps, h("div", { class: "btn-row" }, markdown, text)),
-      h("section", { class: "card stack-sm" }, h("h3", { text: tr("Áudio final") }), h("p", { class: "caption", text: audioFacts }), h("div", { class: "btn-row" }, download, prepare)),
+      h("section", { class: "card stack-sm" }, h("h3", { text: tr("Áudio final") }), h("p", { class: "caption", text: audioFacts }), h("div", { class: "btn-row" }, download, prepare, transcribe)),
       h("section", { class: "card stack-sm danger-zone" }, h("h3", { text: tr("Zona de risco") }), h("p", { class: "caption", text: tr("Vai para a lixeira, de onde ainda pode ser restaurada.") }), h("div", { class: "btn-row" }, remove)),
     );
   }
@@ -83,14 +85,19 @@ export class FilesPanel {
     this.render();
   }
 
-  private async prepare(): Promise<void> {
+  private async processAudio(method: "library.prepareAudio" | "library.transcribe"): Promise<void> {
     const sessionId = this.sessionId;
     if (!sessionId || this.busy) return;
+    this.busy = true;
+    this.render();
     try {
-      await this.bridge.call("library.prepareAudio", { id: sessionId });
+      await this.bridge.call(method, { id: sessionId });
       this.messages.say(tr("Processamento local iniciado. O resultado aparecerá quando terminar."));
     } catch (error) {
       this.messages.fail(tr("O processamento não começou"), "", { error });
+    } finally {
+      this.busy = false;
+      this.render();
     }
   }
 }

@@ -124,10 +124,10 @@ class DictationPresentationTests(unittest.TestCase):
         voice.settings.hotkey, voice.settings.activation_mode = "ctrl+alt+space", "hold"
         voice.is_enabled.return_value = True
         for state, flags, expected, tone in (
-            ("loading", {}, "Carregando ditado", "info"),
-            ("loading", {"load_failed": True}, "Carregando ditado", "info"),
+            ("loading", {}, "Preparando o ditado", "info"),
+            ("loading", {"load_failed": True}, "Preparando o ditado", "info"),
             ("unavailable", {}, "Ditado indisponível", "warning"),
-            ("unavailable", {"load_failed": True}, "Falha ao carregar", "danger"),
+            ("unavailable", {"load_failed": True}, "Não foi possível preparar", "danger"),
             ("idle", {}, "Ditado pronto", "success"),
             ("idle", {"load_failed": True}, "Ditado pronto", "success"),
             ("idle", {"meeting_busy": True}, "Aguardando a gravação", "warning"),
@@ -211,10 +211,10 @@ class DictationPresentationTests(unittest.TestCase):
             entered.set()
             if not release.wait(2):
                 raise AssertionError("synthetic persistence wait timed out")
-        app.voice.enable.side_effect = blocked_enable
+        app.voice.prepare_dictation.side_effect = blocked_enable
         with mock.patch.object(tx.macos_permissions, "check_microphone", return_value="granted"):
             app._confirm_and_enable_voice()
-            app.voice.enable.assert_not_called()
+            app.voice.prepare_dictation.assert_not_called()
             work = app.task_runner.start.call_args.args[0]
             worker = threading.Thread(target=work)
             worker.start()

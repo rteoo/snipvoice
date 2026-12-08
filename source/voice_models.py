@@ -20,6 +20,7 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+from weakref import WeakValueDictionary
 
 import app_paths
 from i18n import tr
@@ -33,6 +34,9 @@ PARTIAL_SUFFIX = ".partial"
 MAX_REDIRECTS = 5
 _READONLY_VERIFIED = OrderedDict()
 _READONLY_VERIFIED_LOCK = threading.Lock()
+# Serialize cache writes when startup and recording need the same model.
+_DOWNLOAD_LOCKS = WeakValueDictionary()
+_DOWNLOAD_LOCKS_GUARD = threading.Lock()
 # ceiling: 64 detached inventory results; larger model fleets may use an
 # owner-scoped cache. File and manifest stat changes invalidate every hit.
 _READONLY_VERIFIED_LIMIT = 64
@@ -327,6 +331,32 @@ def download_model(entry, cache_dir, progress=None, cancel_event=None, opener=No
     a ``threading.Event``. ``opener`` is a test hook matching
     ``urllib.request.OpenerDirector.open``. Returns the installed model path.
     """
+    lock = _download_lock(entry, cache_dir)
+    while not lock.acquire(timeout=0.1):
+        _check_download_cancelled(cancel_event)
+    try:
+        return _download_model(entry, cache_dir, progress, cancel_event, opener)
+    finally:
+        lock.release()
+
+
+def _download_lock(entry, cache_dir):
+    path = os.path.normcase(os.path.realpath(model_dir(cache_dir, entry)))
+    with _DOWNLOAD_LOCKS_GUARD:
+        lock = _DOWNLOAD_LOCKS.get(path)
+        if lock is None:
+            lock = threading.Lock()
+            _DOWNLOAD_LOCKS[path] = lock
+        return lock
+
+
+def _check_download_cancelled(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise VoiceModelError(tr("Download do modelo cancelado."))
+
+
+def _download_model(entry, cache_dir, progress, cancel_event, opener):
+    _check_download_cancelled(cancel_event)
     if model_is_installed(entry, cache_dir):
         return model_path(cache_dir, entry)
 
@@ -360,6 +390,7 @@ def download_model(entry, cache_dir, progress=None, cancel_event=None, opener=No
     oversized = False
     try:
         while True:
+            _check_download_cancelled(cancel_event)
             headers = {"Range": f"bytes={written}-"} if resume else {}
             request = urllib.request.Request(url, headers=headers, method="GET")
             restart_without_range = False
@@ -410,8 +441,7 @@ def download_model(entry, cache_dir, progress=None, cancel_event=None, opener=No
                 if not restart_without_range:
                     with open(retained_path, mode) as handle:
                         while True:
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise VoiceModelError(tr("Download do modelo cancelado."))
+                            _check_download_cancelled(cancel_event)
                             chunk = response.read(CHUNK_SIZE)
                             if not chunk:
                                 break
@@ -526,6 +556,16 @@ def import_local_model(profile_or_id, source, cache_dir, cancel_event=None, prog
 
 def delete_model(entry, cache_dir):
     """Remove only the catalog-owned directory for ``entry``."""
+    lock = _download_lock(entry, cache_dir)
+    if not lock.acquire(blocking=False):
+        raise VoiceModelError(tr("Aguarde o download do modelo terminar."))
+    try:
+        return _delete_model(entry, cache_dir)
+    finally:
+        lock.release()
+
+
+def _delete_model(entry, cache_dir):
     target = os.path.abspath(model_dir(cache_dir, entry))
     cache_root = os.path.abspath(cache_dir)
     try:

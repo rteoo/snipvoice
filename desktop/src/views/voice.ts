@@ -15,7 +15,8 @@ export class VoicePage {
   private readonly toggle = h("input", { attrs: { type: "checkbox", id: "voice-enabled", role: "switch" } });
   private readonly status = h("p", { class: "status-chip" });
   private readonly detail = h("p", { class: "caption" });
-  private readonly download = h("progress");
+  private readonly download = h("progress", { attrs: { "aria-label": tr("Preparando o ditado…") } });
+  private readonly retrySetup = button(tr("Tentar novamente"), () => void this.setEnabled(true, false));
   private readonly attention = h("p", { class: "caption" });
   private readonly table = h("tbody");
   private readonly actions = h("div", { class: "btn-row" });
@@ -25,6 +26,7 @@ export class VoicePage {
 
   constructor(private readonly bridge: Bridge) {
     this.download.hidden = true;
+    this.retrySetup.hidden = true;
     this.toggle.addEventListener("change", () => void this.setEnabled(this.toggle.checked, false));
     this.element = h(
       "section",
@@ -34,7 +36,7 @@ export class VoicePage {
       h(
         "div",
         { class: "page-body stack" },
-        h("div", { class: "card stack-sm" }, this.status, this.detail, this.download),
+        h("div", { class: "card stack-sm voice-status" }, this.status, this.detail, this.download, this.retrySetup),
         h(
           "div",
           { class: "card stack-sm" },
@@ -73,10 +75,14 @@ export class VoicePage {
     this.status.className = `status-chip ${toneClass(view.tone)}`;
     this.status.textContent = view.status;
     this.detail.textContent = view.detail;
+    this.detail.hidden = !view.detail;
+    this.retrySetup.hidden = view.state !== "unavailable" || (!view.enabled && view.tone !== "danger");
     this.download.hidden = !view.download;
     if (view.download) {
-      this.download.max = view.download.total || 1;
-      this.download.value = view.download.done;
+      if (view.download.total > 0) {
+        this.download.max = view.download.total;
+        this.download.value = view.download.done;
+      } else this.download.removeAttribute("value");
     }
     const key = `${view.state}|${view.enabled}`;
     if (key !== this.historyKey) {
@@ -88,6 +94,7 @@ export class VoicePage {
 
   private async setEnabled(enabled: boolean, confirmed: boolean): Promise<void> {
     this.toggle.disabled = true;
+    this.retrySetup.disabled = true;
     try {
       const result = await this.bridge.call<VoiceToggleResult>("voice.setEnabled", { enabled, confirmed });
       if (result.status === "confirm") {
@@ -98,6 +105,7 @@ export class VoicePage {
       this.messages.fail(tr("Não foi possível ativar o ditado. Tente novamente."), "", { error });
     } finally {
       this.toggle.disabled = false;
+      this.retrySetup.disabled = false;
       // The engine pushes the real state; until then the switch shows the last known one.
       this.toggle.checked = this.view?.enabled ?? false;
     }
@@ -110,7 +118,7 @@ export class VoicePage {
       const attention = rows.filter((row) => row.tone === "danger" || row.tone === "warning").length;
       this.attention.textContent =
         attention === 0
-          ? tr("Ditados recentes sem pendências.")
+          ? ""
           : attention === 1
             ? tr("1 ditado precisa de atenção. Selecione um item para ver as ações disponíveis.")
             : tr("{count} ditados precisam de atenção. Selecione um item para ver as ações disponíveis.", { count: attention });
@@ -120,6 +128,7 @@ export class VoicePage {
       this.messages.fail(tr("Não foi possível ler o histórico de ditados"), "", { error });
     }
     this.renderRows();
+    this.attention.hidden = !this.attention.textContent;
   }
 
   private renderRows(): void {

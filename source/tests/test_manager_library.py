@@ -103,6 +103,10 @@ class FakeLibrary:
     def audio_inventory(self, session_id):
         return dict(self.inventory)
 
+    def transcribe(self, session_id, profile, language, summary_model):
+        self.calls.append(("transcribe", session_id, profile, language, summary_model))
+        return True
+
     def export(self, session_id, path, format="markdown"):
         self.calls.append(("export", session_id, path, format))
         return path
@@ -156,7 +160,7 @@ def make_actions(library=None, *, ready=True, installed=True, path="", language=
 
     actions = LibraryActions(
         meetings=library,
-        meeting_settings=lambda: types.SimpleNamespace(summary_model="qwen", language=language),
+        meeting_settings=lambda: types.SimpleNamespace(profile="balanced", summary_model="qwen", language=language),
         summary_model_installed=lambda model: installed,
         choose_path=choose_path,
         startup_status=lambda: (ready, "" if ready else "A recuperação local exige reconciliação manual."),
@@ -191,20 +195,20 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue(view["modelReady"])
         self.assertTrue(view["canSaveAnswers"])
 
-    def test_without_reports_the_session_summary_and_a_setup_hint_show(self):
+    def test_without_reports_the_empty_summary_explains_local_processing(self):
         actions, library, _dialogs = make_actions(installed=False)
         library.qa = "memory_only"
         view = actions.summary({"id": "s1"})
         self.assertEqual(view["text"], "")
         self.assertFalse(view["canSaveAnswers"])
-        self.assertIn("Configurações → Modelos", view["hint"])
+        self.assertFalse(view["modelReady"])
+        self.assertIn("gerado localmente", view["hint"])
 
     def test_generation_is_refused_before_the_engine_runs(self):
         cases = [
             ({"profileId": "missing"}, {}, "Escolha um formato"),
             ({"profileId": "custom"}, {}, "Ative este formato"),
             ({"profileId": "meeting_notes", "focus": "x" * 601}, {}, "600 caracteres"),
-            ({"profileId": "meeting_notes"}, {"installed": False}, "Instale um modelo"),
         ]
         for params, options, words in cases:
             with self.subTest(words=words):
@@ -213,6 +217,11 @@ class SummaryTests(unittest.TestCase):
                     actions.generate_summary({"id": "s1", **params})
                 self.assertIn(words, caught.exception.message)
                 self.assertEqual(library.calls, [])
+
+    def test_generation_can_prepare_a_missing_model(self):
+        actions, library, _dialogs = make_actions(installed=False)
+        self.assertIn("Novo resumo", actions.generate_summary({"id": "s1", "profileId": "meeting_notes"})["text"])
+        self.assertEqual(library.calls[0][0], "generate_report")
 
     def test_an_untranscribed_recording_cannot_be_summarized(self):
         actions, library, _dialogs = make_actions()
@@ -321,10 +330,24 @@ class FileTests(unittest.TestCase):
     def test_final_audio_needs_a_saved_final(self):
         actions, library, dialogs = make_actions(path="x.mp3")
         library.inventory = {"final": None, "final_format": "", "microphone": 10, "system": None}
-        self.assertEqual(actions.files({"id": "s1"}), {"final": None, "canPrepare": True})
+        self.assertEqual(actions.files({"id": "s1"}), {"final": None, "canPrepare": True, "canTranscribe": True})
         with self.assertRaises(RpcFailure):
             actions.export_audio({"id": "s1"})
         self.assertEqual(dialogs, [])
+
+    def test_transcription_retry_uses_saved_settings_with_either_audio_artifact(self):
+        actions, library, _dialogs = make_actions()
+        for final, microphone in ((14, None), (None, 1)):
+            with self.subTest(final=final, microphone=microphone):
+                library.inventory = {"final": final, "microphone": microphone}
+                self.assertEqual(actions.methods()["library.transcribe"]({"id": "s1"}), {"accepted": True})
+                settings = actions.meeting_settings()
+                self.assertEqual(library.calls[-1], ("transcribe", "s1", settings.profile,
+                                                     settings.language, settings.summary_model))
+        library.inventory = {"final": None}
+        self.assertFalse(actions.files({"id": "s1"})["canTranscribe"])
+        with self.assertRaises(RpcFailure):
+            actions.transcribe({"id": "s1"})
 
     def test_cancelled_import_does_not_enter_the_controller(self):
         actions, library, _dialogs = make_actions(path="")

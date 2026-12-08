@@ -12,104 +12,20 @@ from meeting_gui import MeetingWindow
 from meeting_support import MeetingController
 import voice_models
 from ops_status import (
-    ReadinessProbe, completion_can_select, processing_view, readiness_rows, recent_attention,
+    completion_can_select, processing_view, recent_attention, recording_notices,
 )
 
 
 class ReadinessTests(unittest.TestCase):
-    def setUp(self):
-        self.probe = ReadinessProbe()
+    def test_idle_recording_screen_has_no_setup_prompt(self):
+        self.assertEqual(recording_notices({}, startup_ready=True, startup_text="", attention_count=0), [])
 
-    def rows(self, **changes):
-        snapshot = changes.pop("snapshot", {})
-        options = dict(summary_state="ready", voice_available=True, startup_ready=True,
-                       startup_text="", attention_count=0)
-        options.update(changes)
-        return readiness_rows(snapshot, self.probe, **options)
-
-    def test_pending_failed_and_missing_inventory_never_claim_healthy(self):
-        self.assertEqual([row.key for row in self.rows()], ["inventory"])
-        self.probe.settle({"profile": "actual-fallback", "voice": {"enabled": True}}, None)
-        self.assertEqual([row.key for row in self.rows()], ["healthy"])
-        self.probe.settle(None, "synthetic disk error")
-        self.assertEqual(self.probe.state, "unknown")
-        self.assertEqual(self.rows()[0].tone, "warning")
-        self.assertNotIn("healthy", [row.key for row in self.rows()])
-        self.probe.settle({"profile": None, "voice": {"enabled": True}}, None)
-        self.assertEqual([row.key for row in self.rows()], ["transcription"])
-
-    def test_model_readiness_does_not_claim_capture_is_available(self):
-        self.probe.settle({"profile": "local", "voice": {"enabled": True, "state": "ready"}}, None)
-        row, = self.rows(snapshot={"state": "unavailable"})
-        self.assertEqual((row.key, row.tone, row.text),
-                         ("healthy", "text_muted", "Modelos locais prontos."))
-
-    def test_summary_pending_and_failed_inventory_are_distinct_from_absent(self):
-        self.probe.settle({"profile": "local", "voice": {"enabled": True}}, None)
-        for state in ("pending", "unknown", "missing"):
-            with self.subTest(state=state):
-                row = self.rows(summary_state=state)[0]
-                self.assertEqual(row.key, "summary")
-                self.assertEqual(bool(row.action), state != "pending")
-        self.assertNotEqual(self.rows(summary_state="unknown")[0].text,
-                            self.rows(summary_state="missing")[0].text)
-
-    def test_each_trouble_has_one_owned_action_and_recent_count_is_explicit(self):
-        self.probe.settle({"profile": None, "voice": {"enabled": False}}, None)
-        rows = readiness_rows({"processing": True, "processing_kind": "summary"}, self.probe,
-            summary_state="missing", voice_available=True, startup_ready=False,
-            startup_text="Synthetic recovery pending", attention_count=3)
-        self.assertEqual([row.key for row in rows],
-                         ["startup", "transcription", "summary", "job", "attention", "dictation"])
+    def test_current_job_and_recovery_keep_their_actions(self):
+        rows = recording_notices({"processing": True, "processing_kind": "summary"}, startup_ready=False,
+                                 startup_text="Synthetic recovery pending", attention_count=3)
+        self.assertEqual([row.key for row in rows], ["startup", "job", "attention"])
         self.assertTrue(all(row.action for row in rows))
-        self.assertIn("nesta página", next(row.text for row in rows if row.key == "attention"))
-
-    def test_probe_throttles_reads_and_never_overlaps_a_slow_read(self):
-        self.assertTrue(self.probe.admit(0))
-        self.assertFalse(self.probe.admit(0.5))
-        self.assertFalse(self.probe.admit(100))
-        self.probe.settle({"profile": "installed"}, None)
-        self.assertFalse(self.probe.admit(0.99))
-        self.assertTrue(self.probe.admit(1))
-
-    def test_window_queries_only_on_workers_at_most_once_per_second(self):
-        view = MeetingWindow.__new__(MeetingWindow)
-        view.readiness_probe = self.probe
-        view._readiness_next_render, view._readiness_rows = 0, ()
-        view._effective_profile = mock.Mock(return_value="preferred")
-        view.voice_status_getter = mock.Mock(return_value={"enabled": True})
-        reader = mock.Mock(return_value="actual-fallback")
-        view.controller = types.SimpleNamespace(installed_transcription_profile=reader)
-        view.snapshot, view.session_items = {}, {}
-        view._summary_inventory_state, view.retention_ready, view.startup_status = "ready", True, ""
-        view._sync_navigation_badges = mock.Mock()
-        view.bridge = types.SimpleNamespace(submit=mock.Mock(return_value=True))
-        view._fail = mock.Mock()
-        with mock.patch("meeting_gui.readiness_rows", return_value=()):
-            for now in (0, 0.2, 0.8):
-                view._sync_readiness(now)
-            self.assertEqual(view.bridge.submit.call_count, 1)
-            reader.assert_not_called()
-            _key, worker, settle = view.bridge.submit.call_args.args
-            settle(worker(), None)
-            reader.assert_called_once_with("preferred")
-            self.assertEqual(self.probe.profile, "actual-fallback")
-            view._sync_readiness(1)
-            self.assertEqual(view.bridge.submit.call_count, 2)
-            self.probe.settle(worker(), None)
-            view.bridge.submit.return_value = False
-            view._sync_readiness(2)
-            self.assertEqual(self.probe.state, "unknown")
-            view._fail.assert_not_called()
-
-    def test_enabled_dictation_exposes_unavailable_and_active_runtime_states(self):
-        for state, tone in (("unavailable", "warning"), ("loading", "info"), ("transcribing", "info")):
-            with self.subTest(state=state):
-                self.probe.settle({"profile": "local", "voice": {
-                    "enabled": True, "state": state, "status": "Synthetic runtime status"}}, None)
-                row, = self.rows()
-                self.assertEqual((row.key, row.tone), ("dictation", tone))
-                self.assertTrue(row.action)
+        self.assertIn("nesta página", rows[-1].text)
 
     def test_attention_action_routes_through_existing_dirty_selection_guard(self):
         view = MeetingWindow.__new__(MeetingWindow)
@@ -131,8 +47,7 @@ class ReadinessTests(unittest.TestCase):
         view = MeetingWindow.__new__(MeetingWindow)
         view.snapshot = {"state": "recording", "elapsed": 754}
         view.recording_tab, view.library_tab, view.voice_tab = "recording", "library", "dictation"
-        view.readiness_probe = self.probe
-        self.probe.voice = {"enabled": False}
+        view.voice_status_getter = lambda: {"enabled": False}
         labels = dict.fromkeys(("recording", "library", "dictation"), "")
         def tab(key, option=None, **values):
             if "text" in values:

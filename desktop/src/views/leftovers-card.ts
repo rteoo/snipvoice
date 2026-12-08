@@ -6,7 +6,7 @@ import type { Confirmable, LeftoversView } from "../types";
 import { confirmDialog, type MessageSlot } from "../ui";
 
 export class LeftoversCard {
-  readonly element = h("section", { class: "card stack-sm" });
+  readonly element = h("details", { class: "card stack-sm" });
   private view: LeftoversView | null = null;
   private status = "";
 
@@ -40,7 +40,7 @@ export class LeftoversCard {
     );
     replace(
       this.element,
-      h("h2", { text: tr("Arquivos antigos") }),
+      h("summary", { text: tr("Arquivos antigos") }),
       h("p", { class: "caption", text: tr("O SnipVoice não usa mais estes arquivos. Remova-os para liberar espaço.") }),
       rows.length
         ? h(

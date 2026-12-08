@@ -77,6 +77,7 @@ class RequestCancellationTests(unittest.TestCase):
     def setUp(self):
         self.controller = MeetingController.__new__(MeetingController)
         self.controller._lock = threading.Lock()
+        self.controller._prepare_models = False
         self.controller._closed = self.controller._retention_active = self.controller._processing = False
         self.controller._final_copy_active = self.controller._playback_active = False
         self.controller._state, self.controller._play_thread = "idle", None
@@ -1199,6 +1200,95 @@ class MeetingControllerTests(unittest.TestCase):
         self.assertEqual(summarize.call_args.args[1:3], (session, "local-summary"))
         self.assertEqual(self.controller.snapshot()["postprocess"], "Pós-processamento concluído")
 
+    def test_fresh_recording_keeps_audio_offline_and_retries_with_automatic_models(self):
+        self.controller._prepare_models = True
+        settings = MeetingSettings()
+        launches = []
+
+        def fake_transcribe(store, session, profile, language, _cache, **_kwargs):
+            launches.append("transcribe")
+            revision = store.begin_revision(session, profile, language)
+            store.add_transcript(session, revision, {
+                "id": "s1", "track": "microphone", "start": 0.0, "end": 1.0,
+                "text": "Synthetic speech for local processing.",
+            })
+            store.finish_revision(session, revision)
+
+        def fake_download(entry, _cache, *, cancel_event):
+            launches.append("speech_model")
+            self.assertFalse(cancel_event.is_set())
+            self.assertEqual(entry["profile"], settings.profile)
+            if launches.count("speech_model") == 1:
+                raise OSError("synthetic offline")
+
+        def fake_summary_download(model, *, cancel_event):
+            launches.append("summary_model")
+            self.assertFalse(cancel_event.is_set())
+            self.assertEqual(model, settings.summary_model)
+
+        with patch.object(self.controller, "_installed_voice_profile", return_value=None), \
+                patch.object(self.controller, "_installed_summary_model", return_value=None), \
+                patch("voice_models.download_model", side_effect=fake_download), \
+                patch("summary_models.download_summary_model", side_effect=fake_summary_download), \
+                patch("meeting_transcription.transcribe_meeting", side_effect=fake_transcribe), \
+                patch("meeting_summary.summarize_meeting", side_effect=lambda *_args, **_kwargs: launches.append("summarize")):
+            self.assertTrue(self.controller.start(settings, title="Offline test"))
+            self.assertTrue(self.capture.started.wait(2))
+            self.controller.stop()
+            self.controller._thread.join(3)
+            session = self.controller.snapshot()["session_id"]
+            metadata = self.controller.store.get(session)
+            self.assertTrue(Path(metadata["final_audio"]["path"]).is_file())
+            self.assertEqual(metadata["processing"]["transcription"]["status"], "failed")
+            self.assertEqual(metadata["processing"]["capture_cleanup"]["status"], "skipped")
+            self.assertIn("Verifique sua conexão", self.controller.snapshot()["error"])
+            self.assertEqual(launches, ["speech_model"])
+
+            self.assertTrue(self.controller.transcribe(session, settings.profile, settings.language))
+            self.controller._processing_thread.join(3)
+            metadata = self.controller.store.get(session)
+            self.assertEqual(metadata["processing"]["transcription"]["status"], "completed")
+            self.assertEqual(metadata["processing"]["summary"]["status"], "completed")
+        self.assertEqual(launches, ["speech_model", "speech_model", "transcribe", "summary_model", "summarize"])
+
+    def test_recording_cancelled_at_download_completion_keeps_audio_and_interrupted_status(self):
+        self.controller._prepare_models = True
+        settings = MeetingSettings()
+
+        def downloaded(*_args, cancel_event):
+            cancel_event.set()
+
+        def spoken(store, session, profile, language, *_args, **_kwargs):
+            revision = store.begin_revision(session, profile, language)
+            store.add_transcript(session, revision, {
+                "id": "s1", "track": "system", "start": 0.0, "end": 1.0,
+                "text": "Synthetic transcript for the summary stage.",
+            })
+            store.finish_revision(session, revision)
+
+        for stage in ("transcription", "summary"):
+            with self.subTest(stage=stage):
+                self.capture = FakeCapture()
+                installed_profile = settings.profile if stage == "summary" else None
+                with patch.object(self.controller, "_installed_voice_profile", return_value=installed_profile), \
+                        patch.object(self.controller, "_installed_summary_model", return_value=None), \
+                        patch("voice_models.download_model", side_effect=downloaded), \
+                        patch("summary_models.download_summary_model", side_effect=downloaded), \
+                        patch("meeting_transcription.transcribe_meeting", side_effect=spoken) as transcribe, \
+                        patch("meeting_summary.summarize_meeting") as summarize:
+                    self.assertTrue(self.controller.start(settings, title="Cancelled setup"))
+                    self.assertTrue(self.capture.started.wait(2))
+                    self.controller.stop()
+                    self.controller._thread.join(3)
+                snapshot = self.controller.snapshot()
+                metadata = self.controller.store.get(snapshot["session_id"])
+                self.assertEqual(metadata["processing"][stage]["status"], "cancelled")
+                self.assertTrue(Path(metadata["final_audio"]["path"]).is_file())
+                self.assertIn("cancelado", snapshot["error"])
+                self.assertIn("interrompido", snapshot["postprocess"].casefold())
+                self.assertEqual(transcribe.call_count, int(stage == "summary"))
+                summarize.assert_not_called()
+
     def test_manual_transcription_refines_only_an_automatic_title(self):
         store = self.controller.store
         session = store.begin({}, "2026-09-15-14-07-Gravacao-sem-transcricao")
@@ -1263,6 +1353,26 @@ class MeetingControllerTests(unittest.TestCase):
             self.assertTrue(self.controller.summarize(session, "preferred"))
             self.controller._processing_thread.join(2)
         self.assertIn("Nenhum modelo de resumo instalado", self.controller.snapshot()["error"])
+
+    def test_summary_preparation_does_not_download_without_required_acceptance(self):
+        from summary_catalog import DEFAULT_SUMMARY_MODEL, SUMMARY_CATALOG
+        self.controller._prepare_models = True
+        gated = "gemma-4-e2b-q4"
+        catalog = tuple(dict(entry, requires_acceptance=entry["id"] == gated)
+                        for entry in SUMMARY_CATALOG)
+        cancel_event = threading.Event()
+        with patch("summary_catalog.SUMMARY_CATALOG", catalog), \
+                patch.object(self.controller, "_installed_summary_model", return_value=None), \
+                patch("summary_models.summary_model_is_installed", return_value=False) as is_installed, \
+                patch("summary_models.download_summary_model") as download:
+            with self.assertRaisesRegex(RuntimeError, "Aceite a licença"):
+                self.controller._prepare_summary_model(gated, cancel_event, exact=True)
+            download.assert_not_called()
+            self.assertEqual(self.controller._prepare_summary_model(gated, cancel_event), DEFAULT_SUMMARY_MODEL)
+            download.assert_called_once_with(DEFAULT_SUMMARY_MODEL, cancel_event=cancel_event)
+            is_installed.return_value = True
+            self.assertEqual(self.controller._prepare_summary_model(gated, cancel_event, exact=True), gated)
+            download.assert_called_once()
 
     def test_import_stops_and_drains_playback_before_reading_the_file(self):
         started, finished = threading.Event(), threading.Event()
@@ -1362,6 +1472,37 @@ class MeetingControllerTests(unittest.TestCase):
             self.assertEqual(self.controller.import_audio("recording.wav", settings), "imported")
         process.assert_not_called()
         prepare.assert_called_once_with("imported", settings=settings)
+
+    def test_import_returns_saved_audio_when_model_or_lease_preparation_cannot_finish(self):
+        from voice_runtime import VoiceRuntimeError
+        self.controller._prepare_models = True
+        source = Path(self.temp.name) / "incoming.wav"
+        with wave.open(str(source), "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(8000)
+            writer.writeframes(struct.pack("<4h", 100, -100, 200, -200))
+
+        for outcome in ("offline", "cancelled", "busy"):
+            with self.subTest(outcome=outcome):
+                def download(_entry, _cache, *, cancel_event, outcome=outcome):
+                    if outcome == "cancelled":
+                        cancel_event.set()
+                    else:
+                        raise OSError("synthetic transfer failure")
+
+                busy_error = VoiceRuntimeError("Dictation is getting ready") if outcome == "busy" else None
+                with patch.object(self.controller, "_installed_voice_profile", return_value=None), \
+                        patch.object(self.voice, "reserve_for_meeting", return_value="lease", side_effect=busy_error), \
+                        patch("voice_models.download_model", side_effect=download) as downloader, \
+                        patch("meeting_transcription.transcribe_meeting") as transcribe:
+                    session = self.controller.import_audio(str(source), MeetingSettings())
+                self.assertTrue(self.controller.audio_inventory(session)["final"])
+                status = self.controller.store.get(session)["processing"]["transcription"]["status"]
+                self.assertEqual(status, "cancelled" if outcome == "cancelled" else "failed")
+                self.assertEqual(downloader.call_count, int(outcome != "busy"))
+                transcribe.assert_not_called()
+                self.assertFalse(self.controller.snapshot()["processing"])
 
     def test_import_wav_publishes_and_compacts_before_transcription(self):
         wav_path = Path(self.temp.name) / "import.wav"

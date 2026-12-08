@@ -1,12 +1,7 @@
-"""The Gravação readiness strip and playback for the Tauri manager.
-
-Fakes stand in for the controllers; the rows come from the real
-``ops_status.readiness_rows``, so both windows are held to the same text.
-"""
+"""The desktop recorder only surfaces actionable notices, independently of model inventory."""
 
 import os
 import sys
-import types
 import unittest
 
 SOURCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -20,16 +15,10 @@ from manager_readiness import ReadinessActions
 
 class FakeMeetings:
     def __init__(self):
-        self.profile = "balanced"
         self.state = {"state": "idle", "processing": False}
         self.items = []
         self.calls = []
         self.accept = True
-
-    def installed_transcription_profile(self, preferred):
-        if self.profile == "error":
-            raise RuntimeError("inventory unavailable")
-        return self.profile
 
     def list_sessions_page(self, **_kwargs):
         return {"items": self.items, "next_cursor": None}
@@ -45,13 +34,10 @@ class FakeMeetings:
         self.calls.append(("stop",))
 
 
-def readiness(meetings, *, installed=True, ready=True, voice=None):
-    summary = types.SimpleNamespace(summary_model_is_installed=lambda _model: installed)
+def readiness(meetings, *, ready=True):
     return ReadinessActions(
-        meetings=meetings, voice=voice, summary_models=summary,
-        settings_getter=lambda: {"meeting_profile": "balanced"},
+        meetings=meetings,
         startup_status=lambda: (ready, "" if ready else "A recuperação local exige reconciliação manual."),
-        voice_status=lambda: {"enabled": False, "state": "disabled", "status": ""},
     )
 
 
@@ -59,27 +45,18 @@ class ReadinessTests(unittest.TestCase):
     def tearDown(self):
         i18n.set_language("pt-BR")
 
-    def test_a_ready_computer_says_so(self):
+    def test_fresh_recorder_needs_no_model_inventory_or_setup_notice(self):
         view = readiness(FakeMeetings()).readiness({})
-        self.assertEqual([row["key"] for row in view["rows"]], ["healthy"])
+        self.assertEqual(view, {"rows": [], "attentionId": None})
 
-    def test_missing_models_and_failed_checks_name_their_action(self):
-        meetings = FakeMeetings()
-        meetings.profile = None
-        view = readiness(meetings, installed=False).readiness({})
-        self.assertEqual([row["key"] for row in view["rows"]], ["transcription", "summary"])
-        self.assertTrue(all(row["action"] for row in view["rows"]))
-        self.assertEqual(view["rows"][0]["tone"], "warning")
-        meetings.profile = "error"
-        self.assertEqual(readiness(meetings).readiness({})["rows"][0]["key"], "inventory")
-
-    def test_startup_job_attention_and_dictation_rows(self):
+    def test_startup_job_and_attention_keep_their_actions(self):
         meetings = FakeMeetings()
         meetings.state = {"state": "idle", "processing": True, "processing_kind": "transcription"}
         meetings.items = [{"id": "s1", "status": "completed"}, {"id": "s2", "status": "failed"}]
-        view = readiness(meetings, ready=False, voice=object()).readiness({})
+        view = readiness(meetings, ready=False).readiness({})
         keys = [row["key"] for row in view["rows"]]
-        self.assertEqual(keys, ["startup", "job", "attention", "dictation"])
+        self.assertEqual(keys, ["startup", "job", "attention"])
+        self.assertTrue(all(row["action"] for row in view["rows"]))
         self.assertIn("reconciliação manual", view["rows"][0]["text"])
         self.assertEqual(view["attentionId"], "s2")
 

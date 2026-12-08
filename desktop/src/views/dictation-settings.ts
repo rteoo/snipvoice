@@ -27,7 +27,7 @@ export function chordFromEvent(event: KeyboardEvent): string | null {
 export const chordLabel = (spec: string): string => spec.split("+").filter(Boolean).map((part) => part[0]?.toUpperCase() + part.slice(1)).join(" + ");
 
 export class DictationSettings {
-  readonly element = h("div", { class: "stack" });
+  readonly element = h("div", { class: "stack settings-grid settings-dictation" });
   private view: DictationSettingsView | null = null;
   private draft: DictationValues | null = null;
   private saving = false;
@@ -67,7 +67,7 @@ export class DictationSettings {
     }
     const focused = this.element.contains(document.activeElement) ? document.activeElement?.id : "";
     const profile = h("select", { attrs: { id: "dictation-profile" } });
-    for (const choice of view.profiles) profile.append(h("option", { text: choice.installed ? choice.label : `${choice.label} · ${tr("Não baixado")}`, attrs: { value: choice.id } }));
+    for (const choice of view.profiles) profile.append(h("option", { text: choice.label, attrs: { value: choice.id } }));
     profile.value = draft.profile;
     profile.addEventListener("change", () => {
       draft.profile = profile.value;
@@ -95,14 +95,20 @@ export class DictationSettings {
     }
     const remove = button(tr("Remover modelo"), () => void this.removeModel(), "quiet");
     remove.disabled = !view.profiles.find((choice) => choice.id === view.values.profile)?.installed;
+    const advanced = h("details", { class: "settings-advanced" },
+      h("summary", { text: tr("Opções avançadas de modelos") }),
+      h("label", { class: "field" }, h("span", { text: tr("Modelo de transcrição local") }), profile),
+      remove,
+    );
+    advanced.open = this.element.querySelector<HTMLDetailsElement>(".settings-advanced")?.open ?? false;
     replace(
       this.element,
       h(
         "section",
         { class: "card stack-sm" },
-        h("h2", { text: tr("Modelo e idioma") }),
-        h("label", { class: "field" }, h("span", { text: tr("Modelo de transcrição local") }), profile),
+        h("h2", { text: tr("Idioma") }),
         h("label", { class: "field" }, h("span", { text: tr("Idioma") }), language),
+        advanced,
       ),
       h(
         "section",
@@ -116,7 +122,7 @@ export class DictationSettings {
       ),
       h(
         "section",
-        { class: "card stack-sm" },
+        { class: "card stack-sm settings-wide" },
         h("h2", { text: tr("Comandos por voz") }),
         h("p", { class: "caption", text: `${view.commands === 1 ? tr("1 comando") : tr("{count} comandos", { count: view.commands })} · ${view.corrections === 1 ? tr("1 correção") : tr("{count} correções", { count: view.corrections })}` }),
         h(
@@ -126,7 +132,6 @@ export class DictationSettings {
           button(tr("Correções…"), () => void correctionsDialog(this.bridge).then((saved) => { if (saved) void this.refreshCounts(); })),
           button(tr("Recarregar comandos"), () => void this.reloadCommands(), "quiet"),
           button(tr("Licenças e atribuições…"), () => void licensesDialog(this.bridge), "quiet"),
-          remove,
         ),
       ),
       h("div", { class: "save-slot" }),

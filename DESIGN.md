@@ -378,8 +378,9 @@ On navigation / page / content / selection:
   Transcription has no manual speaker-label, highlight, or clip controls; existing
   annotations remain stored for compatibility.
   There are no manual category, tag, person, series, or status filters.
-  New recordings use installed transcription and summary models automatically;
-  unavailable models are skipped without downloads. Summaries are readable and
+  New recordings reuse installed transcription and summary models. The engine
+  prepares missing models during processing and keeps the audio available for retry.
+  Summaries are readable and
   saved automatically. **Resumo** starts with its readable result. A collapsed
   secondary row opens generation and its format picker for meeting notes,
   interviews, one-on-ones, sales calls, and feedback conversations. Optional
@@ -393,8 +394,7 @@ On navigation / page / content / selection:
   elapsed time since observation and Cancel. Only real audio-export progress
   supplies a percentage. A completed summary offers Copy (Ctrl+Shift+C) and
   selects Resumo only while its original navigation/section context remains.
-- **Ditado:** lead with the controller's actual readiness, model, language and
-  shortcut. Enabled does not imply ready: loading, failure, a recording holding
+- **Ditado:** show the shortcut when dictation is ready. Loading, failure, a recording holding
   dictation and shortcut editing have written states. Five recent dictations
   show local dates, translated states, a tone and an 80-character preview;
   retry appears only for a selection with recoverable audio while the controller
@@ -424,15 +424,10 @@ On navigation / page / content / selection:
 
 ## Interaction contract
 
-- Readiness inventory runs through the background bridge, admitting at most
-  one outstanding read per second. Summary inventory reuses its existing
-  off-thread load. Pending/unknown inventory never becomes an all-clear line.
-  Transcription selection follows the controller's actual installed fallback
-  order without refreshing manifests. A bounded 64-entry in-memory cache avoids
-  rehashing legacy models; model-file or manifest stat changes invalidate a hit.
-  Like persisted verified-stat metadata, an external rewrite preserving every
-  stat identity is outside this optimization's detection boundary. The probe
-  downloads nothing and writes no manifest.
+- Recording notices surface recovery, active jobs and recordings that need
+  attention. The recorder can capture before language models are prepared.
+  The optional title, device selection and source testing sit behind **Título e fontes de áudio** in the
+  desktop manager. Settings keeps model inventory in its own section.
 - WP5 source validation covers eight dark/light, size and language combinations
   with actual window captures. The final full suite ran 1,549 tests in 198.969s
   and matched all 60 expected NumPy failure headers exactly, with 20 skipped.

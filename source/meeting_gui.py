@@ -33,13 +33,12 @@ from meeting_settings import (
 from meeting_waveform import MeetingWaveform
 from summary_catalog import format_model_size, summary_catalog, summary_catalog_entry
 from summary_models import (
-    delete_summary_model,
     download_summary_model,
     summary_model_is_installed,
 )
 import ui_theme
 from ops_status import (
-    ReadinessProbe, completion_can_select, processing_view, readiness_rows, recent_attention,
+    completion_can_select, processing_view, recent_attention, recording_notices,
 )
 from voice_catalog import available_languages, format_size, selectable_catalog
 from voice_hotkey import DEFAULT_COMMAND_HOTKEY, DEFAULT_DICTATION_HOTKEY
@@ -970,10 +969,8 @@ class MeetingWindow:
         self._summary_reason = ""
         self._playback_failure = None
         self.summary_text = ""
-        self.readiness_probe = ReadinessProbe()
         self._readiness_next_render = 0.0
         self._readiness_rows = None
-        self._summary_inventory_state = "pending"
         self.voice_status_getter = None
         self.voice_tab = None
         self._navigation_generation = 0
@@ -1456,30 +1453,15 @@ class MeetingWindow:
         self.voice_status_getter, self.voice_tab = getter, tab
 
     def _sync_readiness(self, now=None):
-        if not hasattr(self, "readiness_probe"):
+        if not hasattr(self, "_readiness_next_render"):
             return
         now = time.monotonic() if now is None else now
         if now < self._readiness_next_render:
             return
         self._readiness_next_render = now + 1.0
-        probe = self.readiness_probe
-        if probe.admit(now):
-            preferred = self._effective_profile()
-            voice_reader = self.voice_status_getter
-
-            def read():
-                reader = getattr(self.controller, "installed_transcription_profile", None)
-                if not callable(reader):
-                    raise RuntimeError("Installed transcription inventory is unavailable")
-                return {"profile": reader(preferred),
-                        "voice": voice_reader() if voice_reader is not None else None}
-
-            if not self.bridge.submit("readiness", read, probe.settle):
-                probe.settle(None, "busy")
         attention = recent_attention(self.session_items.values())
-        rows = readiness_rows(
-            self.snapshot, probe, summary_state=self._summary_inventory_state,
-            voice_available=self.voice_status_getter is not None,
+        rows = recording_notices(
+            self.snapshot,
             startup_ready=self.retention_ready, startup_text=self.startup_status,
             attention_count=len(attention))
         if rows != self._readiness_rows:
@@ -1488,12 +1470,8 @@ class MeetingWindow:
                 child.destroy()
             actions = {
                 "startup": self._readiness_startup_details,
-                "inventory": self._open_transcription_models,
-                "transcription": self._open_transcription_models,
-                "summary": self.open_summary_models,
                 "job": self._cancel_current_job,
                 "attention": self._open_attention_recording,
-                "dictation": lambda: self.notebook.select(self.voice_tab),
             }
             for item in rows:
                 row = tk.Frame(self.readiness_strip, bg=self.ui.card)
@@ -1547,7 +1525,7 @@ class MeetingWindow:
             library += "\n" + tr("Atenção nesta página: {count}", count=len(attention))
         labels = [(self.recording_tab, recording), (self.library_tab, library)]
         if self.voice_tab is not None:
-            voice = self.readiness_probe.voice
+            voice = self.voice_status_getter() if self.voice_status_getter else None
             badge = tr("Ativo") if isinstance(voice, dict) and voice.get("enabled") else (
                 tr("Desligado") if isinstance(voice, dict) else tr("Verificando…"))
             if isinstance(voice, dict) and voice.get("enabled") and voice.get("state") == "unavailable":
@@ -2002,7 +1980,7 @@ class MeetingWindow:
         ).pack(anchor="w", pady=(0, self.ui.space_xs))
         self._wrap_label(
             summary,
-            tr("Baixe e escolha um modelo compacto para resumir sem enviar conteúdo à nuvem."),
+            tr("O modelo é preparado no primeiro resumo."),
             anchor="w", justify="left", fg=self.ui.text_muted,
         ).pack(fill="x", pady=(0, self.ui.space_sm))
         self.record_title = tk.StringVar(self.window)
@@ -2099,7 +2077,7 @@ class MeetingWindow:
         settings_card.columnconfigure(0, weight=1)
         automation = tk.Frame(settings_card, bg=self.ui.card)
         self._wrap_label(
-            automation, tr("Transcrição e resumo são gerados automaticamente com os modelos instalados."),
+            automation, tr("A transcrição e o resumo são preparados neste computador."),
             bg=self.ui.card, fg=self.ui.text_muted, anchor="w",
         ).pack(fill="x", pady=(0, self.ui.space_sm))
         self.voice_boost_check = tk.Checkbutton(
@@ -2381,7 +2359,6 @@ class MeetingWindow:
                                     if tr(label) == self.summary_display.get()))
 
     def _refresh_summary_models(self):
-        self._summary_inventory_state = "pending"
         for button in self.summary_model_buttons.values():
             button.configure(text=tr("Verificando…"), state="disabled")
         self._submit(
@@ -2393,11 +2370,9 @@ class MeetingWindow:
 
     def _summary_inventory_loaded(self, installed, error):
         if error:
-            self._summary_inventory_state = "unknown"
             self.summary_model_status.set(error)
             return
         self.summary_model_installed = dict(installed)
-        self._summary_inventory_state = "ready" if any(installed.values()) else "missing"
         for model_id, button in self.summary_model_buttons.items():
             button.configure(text=tr("Remover") if installed.get(model_id) else tr("Baixar"),
                              state="normal", command=lambda item=model_id: self.toggle_summary_model(item))
@@ -2418,7 +2393,7 @@ class MeetingWindow:
                 button.configure(state="disabled")
             self.summary_model_status.set(tr("Removendo {name}…", name=entry["name"]))
             submitted = self._submit(
-                "summary_model", lambda: delete_summary_model(model_id),
+                "summary_model", lambda: self.controller.remove_summary_model(model_id),
                 lambda _value, error: self._summary_model_finished(entry, error, removed=True),
             )
             if not submitted:
@@ -4096,9 +4071,6 @@ class MeetingWindow:
             self.summary_status.set(tr("Transcreva esta gravação antes de gerar o resumo."))
             return
         model = self.summary_model.get().strip()
-        if not self.summary_model_installed.get(model):
-            self.summary_status.set(tr("Instale um modelo de resumo em Configurações → Modelos para continuar."))
-            return
         focus = self.summary_focus.get("1.0", "end-1c").strip()
         if len(focus) > 600:
             self.summary_status.set(tr("Use um foco adicional de até 600 caracteres."))
@@ -4505,13 +4477,6 @@ class MeetingWindow:
             self.ask_status.set(tr("Transcreva esta gravação antes de conversar sobre ela."))
             return
         model = self.summary_model.get().strip()
-        if not self.summary_model_installed.get(model):
-            self.ask_status.set("")
-            self.meeting_chat.show_notice(
-                "warning", tr("Falta um modelo de resumo"),
-                tr("O chat responde com um modelo local. Instale um para conversar sobre esta gravação."),
-                action=(tr("Abrir Configurações › Modelos"), self.open_summary_models))
-            return
         self.meeting_chat.clear_notice()
         session_id = self.selected
         if session_id not in self.ask_conversations:
@@ -7575,11 +7540,9 @@ class MeetingWindow:
 
     def _summary_hint(self, text):
         """What the line under Gerar resumo says while nothing is running."""
-        installed = any(self.summary_model_installed.values())
         return (
             tr("Resumo salvo. Escolha um formato para gerar outra versão.") if text
-            else tr("O resumo será gerado automaticamente com os modelos instalados.") if installed
-            else tr("Instale um modelo de resumo em Configurações → Modelos para gerar automaticamente.")
+            else tr("O resumo é gerado localmente após a transcrição.")
         )
 
     def _apply_playback_snapshot(self, snapshot):

@@ -33,6 +33,9 @@ export class LibraryView {
   private readonly player: Player;
   private listToken = 0;
   private detailToken = 0;
+  private transcriptToken = 0;
+  private deferredDetailId: string | null = null;
+  private recordingState: Pick<RecordingView, "capturing" | "processingSession" | "processingJob"> | null = null;
   private importing = false;
   private readonly importButton = button(tr("Importar áudio…"), () => void this.importAudio(), "quiet");
   private readonly tbody = h("tbody");
@@ -47,7 +50,7 @@ export class LibraryView {
     this.summary = new SummaryPanel(bridge, this.messages, enginePid);
     this.files = new FilesPanel(bridge, this.messages, enginePid, () => void this.deleteSelected());
     this.player = new Player(bridge, this.messages);
-    bridge.on<RecordingView>("recording.state", (view) => this.player.update(view.playback));
+    bridge.on<RecordingView>("recording.state", (view) => this.updateRecording(view));
     this.element = h(
       "section",
       { class: "page" },
@@ -88,10 +91,37 @@ export class LibraryView {
       ),
     );
     this.renderDetail();
-    void this.refresh(true);
+  }
+
+  show(): void {
+    void this.refresh();
+    this.refreshSelected();
+  }
+
+  private refreshSelected(): void {
+    if (!this.selected) return;
+    if (this.detailPane.querySelector(".title-row input")) {
+      this.deferredDetailId = this.selected;
+      return;
+    }
+    this.deferredDetailId = null;
+    void this.loadDetail(this.selected);
+  }
+
+  private updateRecording(view: RecordingView): void {
+    this.player.update(view.playback);
+    const previous = this.recordingState;
+    const { capturing, processingSession, processingJob } = view;
+    this.recordingState = { capturing, processingSession, processingJob };
+    if (!previous || !this.element.isConnected) return;
+    const jobChanged = previous.processingSession !== processingSession || previous.processingJob !== processingJob;
+    if ((previous.capturing && !capturing) || jobChanged) void this.refresh();
+    if (jobChanged && this.selected && previous.processingSession === this.selected) this.refreshSelected();
   }
 
   async open(id: string): Promise<void> {
+    this.messages.clear();
+    this.deferredDetailId = null;
     this.selected = id;
     // Rows stay in place so the focused row keeps focus while arrows move the selection.
     this.tbody.querySelectorAll("tr[data-id]").forEach((row) =>
@@ -132,6 +162,8 @@ export class LibraryView {
   }
 
   private renderRows(): void {
+    const active = document.activeElement;
+    const focusedId = active instanceof HTMLTableRowElement && this.tbody.contains(active) ? active.dataset.id : undefined;
     const rows = this.items.map((item) => {
       const row = h(
         "tr",
@@ -174,6 +206,7 @@ export class LibraryView {
             ),
           ]),
     );
+    if (focusedId) rows.find((row) => row.dataset.id === focusedId)?.focus({ preventScroll: true });
     const count = this.items.length;
     const paged = this.backStack.length > 0 || this.nextCursor !== null;
     const words = count === 1 ? tr("1 gravação") : tr("{count} gravações", { count });
@@ -187,7 +220,6 @@ export class LibraryView {
 
   private async loadDetail(id: string): Promise<void> {
     const token = ++this.detailToken;
-    this.messages.clear();
     this.transcript = null;
     this.summaryView = null;
     // The summary needs only the id, so it loads while the session does.
@@ -209,12 +241,13 @@ export class LibraryView {
   private async loadTranscript(token = this.detailToken): Promise<void> {
     const detail = this.detail;
     if (!detail) return;
+    const request = ++this.transcriptToken;
     try {
       const transcript = await this.bridge.call<Transcript>("library.transcript", { id: detail.id, revision: detail.revision, style: this.style });
-      if (token !== this.detailToken) return;
+      if (token !== this.detailToken || request !== this.transcriptToken) return;
       this.transcript = transcript;
     } catch (error) {
-      if (token !== this.detailToken) return;
+      if (token !== this.detailToken || request !== this.transcriptToken) return;
       this.transcript = null;
       this.messages.fail(tr("Não foi possível ler a transcrição"), "", { error });
     }
@@ -370,7 +403,7 @@ export class LibraryView {
       if (!result.id) return;
       await this.refresh(true);
       await this.open(result.id);
-      this.messages.say(tr("Áudio importado. A transcrição começa sozinha quando houver um modelo instalado."));
+      this.messages.say(tr("Áudio importado."));
     } catch (error) {
       void this.refresh();
       this.messages.fail(tr("Não foi possível importar o áudio"), "", { error });
@@ -431,18 +464,20 @@ export class LibraryView {
       if (done) return;
       done = true;
       const value = input.value.trim();
-      if (!save || !value || value === detail.title) return this.renderDetail();
-      try {
-        const result = await this.bridge.call<{ title: string }>("library.rename", { id: detail.id, title: value });
-        detail.title = result.title;
-        const row = this.items.find((item) => item.id === detail.id);
-        if (row) row.title = result.title;
-        this.renderRows();
-        this.messages.say(tr("Título salvo"));
-      } catch (error) {
-        this.messages.fail(tr("Não foi possível salvar o título. Tente de novo."), "", { error });
+      if (save && value && value !== detail.title) {
+        try {
+          const result = await this.bridge.call<{ title: string }>("library.rename", { id: detail.id, title: value });
+          detail.title = result.title;
+          const row = this.items.find((item) => item.id === detail.id);
+          if (row) row.title = result.title;
+          this.renderRows();
+          this.messages.say(tr("Título salvo"));
+        } catch (error) {
+          this.messages.fail(tr("Não foi possível salvar o título. Tente de novo."), "", { error });
+        }
       }
       this.renderDetail();
+      if (this.deferredDetailId === detail.id && this.selected === detail.id) this.refreshSelected();
     };
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || (event.key === "s" && event.ctrlKey)) {

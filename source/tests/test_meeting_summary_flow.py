@@ -132,12 +132,14 @@ class SummaryFlowTests(unittest.TestCase):
         self.assertEqual(view.summary_pending, ("session-1", 2))
         view._show_summary.assert_not_called()
 
-    def test_unavailable_model_missing_transcript_and_excess_focus_are_actionable(self):
+    def test_unavailable_model_does_not_block_summary_submission(self):
         view = self.view
         view.summary_model_installed = {}
         view.generate_report()
-        self.assertIn("Instale", view.summary_status.get())
-        view.summary_model_installed = {"local-model": True}
+        view._submit.assert_called_once()
+
+    def test_missing_transcript_and_excess_focus_are_actionable(self):
+        view = self.view
         view.transcript_revision = None
         view.generate_report()
         self.assertIn("Transcreva", view.summary_status.get())

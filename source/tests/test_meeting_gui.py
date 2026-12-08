@@ -4963,22 +4963,17 @@ class MeetingWindowSmokeTests(unittest.TestCase):
         finally:
             view.window.attributes("-topmost", previous_topmost)
 
-    def test_readiness_strip_is_one_quiet_line_when_healthy_and_names_trouble(self):
+    def test_readiness_strip_only_shows_an_actionable_recovery_notice(self):
         view, _notebook = self._ready_recorder()
         view._submit = mock.Mock(return_value=True)
-        view.readiness_probe.settle({"profile": "balanced", "voice": {"enabled": True}}, None)
-        view._summary_inventory_state = "ready"
         view._readiness_next_render = 0
         view._sync_readiness(now=0)
-        self.assertEqual(len(view.readiness_strip.winfo_children()), 1)
-        self.assertEqual(view._readiness_rows[0].key, "healthy")
+        self.assertEqual(len(view.readiness_strip.winfo_children()), 0)
         view.retention_ready = False
         view.startup_status = "Synthetic startup recovery"
-        view._summary_inventory_state = "unknown"
-        view.readiness_probe.settle(None, "synthetic inventory read error")
         view._sync_readiness(now=1)
-        self.assertEqual([row.key for row in view._readiness_rows], ["startup", "inventory", "summary"])
-        self.assertEqual(len([w for w in descendants(view.readiness_strip) if isinstance(w, tk.Button)]), 3)
+        self.assertEqual([row.key for row in view._readiness_rows], ["startup"])
+        self.assertEqual(len([w for w in descendants(view.readiness_strip) if isinstance(w, tk.Button)]), 1)
 
     def test_processing_banner_is_only_for_its_selected_session_and_audio_percent(self):
         view, notebook = self._ready_recorder()

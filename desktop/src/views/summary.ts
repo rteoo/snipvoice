@@ -109,7 +109,7 @@ export class SummaryPanel {
     focus.value = this.focusText;
     focus.addEventListener("input", () => (this.focusText = focus.value));
     const generate = button(here ? tr("Gerando…") : view.text ? tr("Gerar outra versão") : tr("Gerar resumo"), () => void this.generate(), view.text ? "neutral" : "primary");
-    generate.disabled = busy || !view.modelReady || !view.profiles.length;
+    generate.disabled = busy || !view.profiles.length;
     const cancel = here ? button(tr("Cancelar"), () => void this.cancel(), "quiet") : null;
 
     // A running generation keeps its Cancel in view; otherwise the panel stays as the person left it.
@@ -124,7 +124,6 @@ export class SummaryPanel {
       h("p", { class: "caption", text: tr("Formatos personalizados") }),
       formats,
       h("label", { class: "field" }, h("span", { text: tr("Foco adicional (opcional, até 600 caracteres)") }), focus),
-      view.modelReady ? null : h("p", { class: "caption text-warning", text: tr("Instale um modelo de resumo em Configurações → Modelos para continuar.") }),
       h("div", { class: "btn-row" }, generate, cancel),
     );
     toggle.addEventListener("click", () => (this.setupOpen = !setup.open));
