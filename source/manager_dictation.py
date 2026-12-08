@@ -2,7 +2,7 @@
 
 ``DictationActions`` adds these JSON-RPC methods to ``ManagerApi`` with the
 Tk form's rules: both shortcuts parse, differ and leave the recording
-shortcut free; a model that is not downloaded is confirmed before saving;
+shortcut free; switching enabled dictation to a missing model requires confirmation;
 and while a shortcut field has focus the global hotkeys are paused through
 ``begin_hotkey_edit``, so pressing the old chord types it instead of dictating.
 """
@@ -18,28 +18,26 @@ from voice_catalog import available_languages, format_size, selectable_catalog, 
 from voice_commands import CommandConflictError, validate_command
 from voice_hotkey import parse_chord
 from voice_settings import ACTIVATION_HOLD, ACTIVATION_TOGGLE
-from voice_text_support import validate_replacements
+from voice_text_support import MAX_REPLACEMENTS, validate_replacements
 
 MAX_COMMANDS = 2000
-MAX_REPLACEMENTS = 500
 
 
 class DictationActions:
     """The Ditado form and its editors over the voice controller.
 
-    ``voice`` (VoiceController); ``settings_getter``/``persist_settings``
-    (settings.json); ``commands_getter() -> dict`` and
+    ``voice`` (VoiceController); ``settings_getter`` (settings.json);
+    ``commands_getter() -> dict`` and
     ``save_commands(commands, expected)`` (commands.json, raising
     ``CommandConflictError`` when the file changed); ``reload_commands() -> bool``
     reads commands.json again;
     ``on_changed()`` refreshes the tray after a save or removal.
     """
 
-    def __init__(self, *, voice, settings_getter, persist_settings, commands_getter, save_commands,
+    def __init__(self, *, voice, settings_getter, commands_getter, save_commands,
                  reload_commands, on_changed):
         self.voice = voice
         self.settings_getter = settings_getter
-        self.persist_settings = persist_settings
         self.commands_getter = commands_getter
         self.save_commands = save_commands
         self.reload_commands = reload_commands
@@ -120,7 +118,8 @@ class DictationActions:
                                            voice_command_hotkey=command.spec))
         except ValueError as exc:
             raise RpcFailure(str(exc), code=INVALID_PARAMS) from exc
-        if params.get("confirmed") is not True and not voice_models.model_is_installed(entry, voice.cache_dir):
+        if (voice.settings.enabled and entry["profile"] != voice.settings.profile
+                and params.get("confirmed") is not True and not voice_models.model_is_installed(entry, voice.cache_dir)):
             return {"status": "confirm", "title": tr("Baixar modelo de voz"),
                     "message": tr("Isso vai baixar {size} ({license}).\n\n{attribution}",
                                   size=format_size(entry["size_bytes"]), license=entry["license_id"],
@@ -204,9 +203,8 @@ class DictationActions:
         current = getattr(voice.settings, "voice_replacements", {}) or {}
         return {"items": [{"source": source, "replacement": replacement} for source, replacement in current.items()]}
 
-    def save_corrections(self, params):
-        voice = self._require_voice()
-        items = params.get("items")
+    @staticmethod
+    def _correction_pairs(items):
         if not isinstance(items, list) or len(items) > MAX_REPLACEMENTS:
             raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
         candidate = {}
@@ -218,10 +216,18 @@ class DictationActions:
         checked = validate_replacements(candidate)
         if checked != candidate or len(checked) != len(items):
             raise RpcFailure(tr("Revise os termos informados."), code=INVALID_PARAMS)
-        if not self.persist_settings({"voice_replacements": checked}):
+        return checked
+
+    def save_corrections(self, params):
+        voice = self._require_voice()
+        checked = self._correction_pairs(params.get("items"))
+        baseline = self._correction_pairs(params.get("baseline"))
+        result = voice.save_replacements(checked, baseline)
+        if result == "conflict":
+            raise RpcFailure(tr("As correções mudaram desde que você abriu o editor. Reabra o editor antes de salvar."))
+        if result != "saved":
             raise RpcFailure(tr("Não foi possível salvar as correções da transcrição."))
-        voice.settings.voice_replacements = checked
-        return self.corrections({})
+        return {"items": params["items"]}
 
     # -- Model ----------------------------------------------------------
 

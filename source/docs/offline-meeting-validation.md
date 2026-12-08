@@ -11,10 +11,10 @@ The meeting workspace preserves Snipvoice's capture and recovery boundary:
 - microphone and selected speaker-output sources use temporary independent PCM
   capture segments, CRC journaling, atomic metadata, explicit gaps, pause/resume,
   and interrupted-session recovery until a final MP3 has been verified;
-- transcription and summaries run automatically with installed models,
-  sequentially and with preserved revisions. Transcription is bounded by
-  audio chunks; unavailable models are skipped and acquisition remains an
-  explicit settings action;
+- transcription and summaries run locally in sequence with preserved revisions.
+  Transcription processes bounded audio chunks. The engine reuses installed
+  models, prepares missing defaults on demand, and retains audio for retry if
+  model preparation fails offline;
 - final audio is an atomic MP3 mixdown, decoded to EOF and checked against the
   rendered duration before publication. Playback, transcription, retries, and
   clips use that MP3. Raw capture segments remain the fallback: if the MP3

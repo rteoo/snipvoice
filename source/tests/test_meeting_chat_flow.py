@@ -124,24 +124,9 @@ class MeetingChatFlowTests(unittest.TestCase):
         view.retry_chat_answer(turns[0]["id"])
         view._submit.assert_not_called()
 
-    def test_missing_model_is_a_notice_that_opens_the_models_page(self):
+    def test_missing_model_does_not_block_submitting_a_question(self):
         view = self.view
         view.summary_model_installed = {}
-        view.notebook, view.settings_sections, view.model_sections = Mock(), Mock(), Mock()
-        view.settings_tab = ".settings"
-        view.ask_this_meeting()
-        view._submit.assert_not_called()
-        title, body = view.meeting_chat.show_notice.call_args.args[1:3]
-        self.assertEqual(title, "Falta um modelo de resumo")
-        self.assertNotIn("aba", body)
-        label, command = view.meeting_chat.show_notice.call_args.kwargs["action"]
-        self.assertEqual(label, "Abrir Configurações › Modelos")
-        command()
-        view.notebook.select.assert_called_once_with(".settings")
-        view.settings_sections.select.assert_called_once_with("models")
-        view.model_sections.select.assert_called_once_with("summary")
-        # An installed model clears the notice and sends.
-        view.summary_model_installed = {"local-model": True}
         view.ask_this_meeting()
         view.meeting_chat.clear_notice.assert_called()
         view._submit.assert_called_once()

@@ -7,13 +7,16 @@ dict so the app always has working defaults. Writes are atomic.
 from snippet_utils import load_json_file, write_json_atomic
 
 
-def load_settings(path):
-    """Return the settings dict, or an empty dict when missing/invalid."""
+def load_settings(path, *, defaults=None):
+    """Apply defaults to new and readable settings. Invalid files yield no defaults."""
+    defaults = defaults or {}
     try:
         data = load_json_file(path)
+    except FileNotFoundError:
+        return dict(defaults)
     except Exception:
         return {}
-    return data if isinstance(data, dict) else {}
+    return {**defaults, **data} if isinstance(data, dict) else {}
 
 
 def save_settings(path, settings):

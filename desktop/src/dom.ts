@@ -38,14 +38,14 @@ export function button(text: string, onClick: () => void, variant: "primary" | "
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-/** Stroke icons on the 20px grid (DS asset geometry, 1.5 stroke). */
+/** Manager pictograms on the Teô 20px grid at 1.75 stroke weight. */
 export function icon(paths: readonly string[]): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 20 20");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.5");
+  svg.setAttribute("stroke-width", "1.75");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   for (const d of paths) {

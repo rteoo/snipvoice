@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from voice_models import (
     VoiceModelError,
     default_voice_cache_dir,
+    delete_model,
     download_model,
     manifest_path,
     model_path,
@@ -133,6 +134,41 @@ class ResumableVoiceDownloadTests(unittest.TestCase):
         self.assertEqual(progress[0], (8, len(self.payload)))
         self.assertEqual(progress[-1], (len(self.payload), len(self.payload)))
         self.assertTrue(os.path.isfile(manifest_path(self.cache.name, self.entry)))
+
+    def test_concurrent_setup_waits_for_one_verified_download(self):
+        opened, close = threading.Event(), threading.Event()
+        opener = _Opener([_Response(self.payload)])
+        results, errors = [], []
+
+        def open_once(request, timeout):
+            response = opener(request, timeout)
+            opened.set()
+            if not close.wait(2):
+                raise RuntimeError("Synthetic transfer was not released")
+            return response
+
+        def download():
+            try:
+                results.append(download_model(self.entry, self.cache.name, opener=open_once))
+            except Exception as exc:
+                errors.append(exc)
+
+        first, second = (threading.Thread(target=download) for _ in range(2))
+        first.start()
+        try:
+            self.assertTrue(opened.wait(2))
+            second.start()
+            with self.assertRaises(VoiceModelError):
+                delete_model(self.entry, self.cache.name)
+        finally:
+            close.set()
+            first.join(2)
+            if second.ident is not None:
+                second.join(2)
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(results, [model_path(self.cache.name, self.entry)] * 2)
 
     def test_ignored_range_restarts_from_full_response(self):
         self._write_partial(self.payload[:5])

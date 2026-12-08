@@ -31,7 +31,7 @@ interface Row {
 const percentOf = (done: number, total: number | null | undefined): number | null => (total ? Math.min(100, Math.floor((100 * done) / total)) : null);
 
 export class ModelsSettings {
-  readonly element = h("div", { class: "stack" });
+  readonly element = h("div", { class: "stack settings-models" });
   private view: ModelsView | null = null;
   private voiceProgress: { profile: string | null; done: number; total: number } | null = null;
   private voiceStatus = "";
@@ -39,6 +39,7 @@ export class ModelsSettings {
   private readonly location: LocationCard;
   private readonly leftovers: LeftoversCard;
   private token = 0;
+  private category: "voice" | "summary" | "storage" = "voice";
 
   constructor(
     private readonly bridge: Bridge,
@@ -85,8 +86,10 @@ export class ModelsSettings {
       replace(this.element, h("p", { class: "caption", text: tr("Carregando…") }), this.leftovers.element, this.location.element);
       return;
     }
+    const active = this.element.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+    const focused = active?.id ?? "";
     const voiceBusy = this.voiceProgress?.profile != null;
-    const voiceRows = view.voice.map((model) => {
+    const voiceRows = view.voice.map((model, index) => {
       const active = model.downloading || this.voiceProgress?.profile === model.id;
       const action = active
         ? button(tr("Cancelar"), () => void this.call("settings.cancelVoiceModel", { id: model.id }), "quiet")
@@ -94,6 +97,7 @@ export class ModelsSettings {
           ? button(tr("Remover"), () => void this.confirmed("settings.deleteVoiceModel", model.id, "voice"), "quiet")
           : button(tr("Baixar"), () => void this.confirmed("settings.downloadVoiceModel", model.id, "voice"));
       if (!active) action.disabled = voiceBusy;
+      action.id = `settings-voice-action-${index}`;
       return this.row({
         label: model.label,
         description: model.description,
@@ -107,7 +111,7 @@ export class ModelsSettings {
       });
     });
     const running = view.summaryProgress;
-    const summaryRows = view.summary.map((model) => {
+    const summaryRows = view.summary.map((model, index) => {
       const active = running?.id === model.id;
       const action = active
         ? button(tr("Cancelar"), () => void this.call("settings.cancelSummaryModel", {}), "quiet")
@@ -115,6 +119,7 @@ export class ModelsSettings {
           ? button(tr("Remover"), () => void this.confirmed("settings.deleteSummaryModel", model.id, "summary"), "quiet")
           : button(tr("Baixar"), () => void this.confirmed("settings.downloadSummaryModel", model.id, "summary"));
       action.disabled = !active && running !== null;
+      action.id = `settings-summary-action-${index}`;
       return this.row({
         label: model.label,
         description: model.description,
@@ -127,27 +132,34 @@ export class ModelsSettings {
         action,
       });
     });
-    replace(
-      this.element,
+    const categories = h("div", { class: "segmented settings-model-categories", attrs: { role: "group", "aria-label": tr("Modelos") } });
+    for (const [value, label] of [["voice", tr("Modelos de transcrição")], ["summary", tr("Modelos de resumo de texto")], ["storage", tr("Pasta dos modelos")]] as const) {
+      const node = button(label, () => { this.category = value; this.render(); this.element.querySelector<HTMLElement>(`#settings-model-${value}`)?.focus(); });
+      node.id = `settings-model-${value}`;
+      node.setAttribute("aria-pressed", String(this.category === value));
+      categories.append(node);
+    }
+    const voice =
       h(
         "section",
         { class: "card stack-sm" },
         h("h2", { text: tr("Modelos de transcrição") }),
-        h("p", { class: "caption", text: tr("Baixe somente os modelos que quiser usar. O áudio permanece neste computador.") }),
+        h("p", { class: "caption", text: tr("O ditado prepara o modelo automaticamente. O áudio fica neste computador.") }),
         this.table(voiceRows),
         h("p", { class: "caption", attrs: { role: "status" }, text: this.voiceStatus }),
-      ),
+      );
+    const summary =
       h(
         "section",
         { class: "card stack-sm" },
         h("h2", { text: tr("Modelos de resumo de texto") }),
-        h("p", { class: "caption", text: tr("Baixe e escolha um modelo compacto para resumir sem enviar conteúdo à nuvem.") }),
+        h("p", { class: "caption", text: tr("O modelo é preparado no primeiro resumo.") }),
         this.table(summaryRows),
         h("p", { class: "caption", attrs: { role: "status" }, text: running?.status ?? this.summaryStatus }),
-      ),
-      this.leftovers.element,
-      this.location.element,
-    );
+      );
+    replace(this.element, categories, ...(this.category === "voice" ? [voice] : this.category === "summary" ? [summary] : [this.location.element, this.leftovers.element]));
+    if (focused) this.element.querySelector<HTMLElement>(`#${focused}`)?.focus();
+    else if (active?.isConnected) active.focus();
   }
 
   private table(rows: HTMLElement[]): HTMLElement {
@@ -166,7 +178,7 @@ export class ModelsSettings {
 
   /** The model cell wraps instead of truncating; hover discloses the exact model identifier. */
   private row(row: Row): HTMLElement {
-    const title = h("span", { class: "model-name" }, h("span", { text: row.label }), row.inUse ? h("span", { class: "tag", text: tr("Em uso") }) : null);
+    const title = h("span", { class: "model-name" }, h("span", { text: row.label }), row.inUse ? h("span", { class: "tag", text: tr("Selecionado") }) : null);
     const model = h("td", { class: "model", attrs: { title: row.tooltip } }, title, h("span", { class: "caption", text: row.description }));
     const downloading = row.progress !== undefined;
     const label = row.progress === undefined

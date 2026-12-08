@@ -27,11 +27,44 @@ class StandaloneTests(unittest.TestCase):
 
     def test_data_and_listener_are_independent(self):
         self.assertEqual(self.instance.data_dir, self.temp.name)
-        self.assertFalse(self.instance.voice.is_enabled())
         self.assertFalse(hasattr(self.instance, "on_press"))
         self.assertFalse(hasattr(self.instance, "run_keyboard_listener"))
         self.assertEqual(app.APP_MUTEX_NAME, r"Local\SnipvoiceSingleton")
         self.assertEqual(Path(app.platform_support.default_autostart_command()[-1]).name, "snipvoice.pyw")
+
+    def test_fresh_dictation_starts_preparation_without_persisting_a_setting(self):
+        self.assertTrue(self.instance.voice.is_enabled())
+        with mock.patch.object(self.instance, "task_runner") as runner, \
+                mock.patch.object(self.instance, "meetings"), \
+                mock.patch.object(self.instance, "_rebuild_meeting_monitor"), \
+                mock.patch.object(self.instance, "gui"):
+            self.instance._resolve_startup()
+        runner.start.assert_any_call(self.instance.voice.prepare_dictation, persist=False,
+                                     name="dictation-preparation")
+
+    def test_upgrade_keeps_explicit_choices_and_enables_dictation_only_for_valid_settings(self):
+        settings_file = Path(self.instance.settings_file)
+        for payload, enabled in (('{"appearance": "dark"}', True),
+                                 ('{"voice_enabled": false}', False),
+                                 ('invalid json', False), ('[]', False)):
+            with self.subTest(payload=payload):
+                settings_file.write_text(payload, encoding="utf-8")
+                with mock.patch.dict(os.environ, {"SNIPVOICE_HOME": self.temp.name}), \
+                        mock.patch.object(app, "Controller"), \
+                        mock.patch.object(app, "configure_logging"):
+                    existing = app.Snipvoice()
+                self.assertEqual(existing.voice.is_enabled(), enabled)
+                self.assertEqual(settings_file.read_text(encoding="utf-8"), payload)
+
+    def test_unreadable_settings_do_not_enable_or_write_dictation(self):
+        with mock.patch.dict(os.environ, {"SNIPVOICE_HOME": self.temp.name}), \
+                mock.patch.object(app, "Controller"), \
+                mock.patch.object(app, "configure_logging"), \
+                mock.patch("settings_support.load_json_file", side_effect=PermissionError), \
+                mock.patch.object(app, "save_settings") as save:
+            instance = app.Snipvoice()
+            self.assertFalse(instance.voice.is_enabled())
+        save.assert_not_called()
 
     def test_legacy_home_override_is_ignored(self):
         with mock.patch.dict(os.environ, {"SNIPTYPE_HOME": "legacy", "SNIPVOICE_HOME": ""}), \

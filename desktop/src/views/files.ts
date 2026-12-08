@@ -8,31 +8,23 @@ import type { MessageSlot } from "../ui";
 export class FilesPanel {
   readonly element = h("div", { class: "section-body stack" });
   private sessionId: string | null = null;
-  private view: FilesView | null = null;
+  private view: FilesView | null | undefined;
   private busy = false;
+  private transcriptionBlocked = false;
   private includeTimestamps = false;
-  private token = 0;
 
   constructor(
     private readonly bridge: Bridge,
     private readonly messages: MessageSlot,
     private readonly enginePid: number,
     private readonly onDelete: () => void,
+    private readonly onTranscribe: (id: string) => void,
   ) {}
 
-  async show(sessionId: string): Promise<void> {
-    const token = ++this.token;
-    if (sessionId !== this.sessionId) this.view = null;
+  show(sessionId: string, view: FilesView | null | undefined, transcriptionBlocked: boolean): void {
     this.sessionId = sessionId;
-    this.render();
-    try {
-      const view = await this.bridge.call<FilesView>("library.files", { id: sessionId });
-      if (token !== this.token) return;
-      this.view = view;
-    } catch (error) {
-      if (token !== this.token) return;
-      this.messages.fail(tr("O áudio desta gravação não está disponível."), "", { error });
-    }
+    this.view = view;
+    this.transcriptionBlocked = transcriptionBlocked;
     this.render();
   }
 
@@ -49,20 +41,24 @@ export class FilesPanel {
     );
     const download = button(tr("Baixar áudio final…"), () => void this.save("library.exportAudio", {}, (name) => tr("Áudio final salvo como {name}.", { name })), "primary");
     download.disabled = this.busy || !view?.final;
-    const prepare = view?.canPrepare ? button(tr("Preparar áudio final"), () => void this.prepare()) : null;
+    const prepare = view?.canPrepare ? button(tr("Preparar áudio final"), () => void this.prepareAudio()) : null;
+    const sessionId = this.sessionId;
+    const transcribe = view?.canTranscribe && sessionId ? button(tr("Transcrever áudio"), () => this.onTranscribe(sessionId)) : null;
+    if (transcribe) transcribe.disabled = this.busy || this.transcriptionBlocked;
     if (prepare) prepare.disabled = this.busy;
     for (const control of [markdown, text]) control.disabled = this.busy;
     const remove = button(tr("Excluir gravação…"), () => this.onDelete(), "danger");
     remove.disabled = this.busy;
-    const audioFacts = !view
+    const audioFacts = view === undefined
       ? tr("Carregando…")
-      : view.final
+      : view === null ? tr("O áudio desta gravação não está disponível.")
+        : view.final
         ? `${tr("O áudio mixado usado para ouvir e baixar.")} ${view.final.format} · ${view.final.size}.`
         : tr("Esta gravação ainda não tem áudio final salvo.");
     replace(
       this.element,
       h("section", { class: "card stack-sm" }, h("h3", { text: tr("Exportar texto") }), timestamps, h("div", { class: "btn-row" }, markdown, text)),
-      h("section", { class: "card stack-sm" }, h("h3", { text: tr("Áudio final") }), h("p", { class: "caption", text: audioFacts }), h("div", { class: "btn-row" }, download, prepare)),
+      h("section", { class: "card stack-sm" }, h("h3", { text: tr("Áudio final") }), h("p", { class: "caption", text: audioFacts }), h("div", { class: "btn-row" }, download, prepare, transcribe)),
       h("section", { class: "card stack-sm danger-zone" }, h("h3", { text: tr("Zona de risco") }), h("p", { class: "caption", text: tr("Vai para a lixeira, de onde ainda pode ser restaurada.") }), h("div", { class: "btn-row" }, remove)),
     );
   }
@@ -83,14 +79,19 @@ export class FilesPanel {
     this.render();
   }
 
-  private async prepare(): Promise<void> {
+  private async prepareAudio(): Promise<void> {
     const sessionId = this.sessionId;
     if (!sessionId || this.busy) return;
+    this.busy = true;
+    this.render();
     try {
       await this.bridge.call("library.prepareAudio", { id: sessionId });
       this.messages.say(tr("Processamento local iniciado. O resultado aparecerá quando terminar."));
     } catch (error) {
       this.messages.fail(tr("O processamento não começou"), "", { error });
+    } finally {
+      this.busy = false;
+      this.render();
     }
   }
 }

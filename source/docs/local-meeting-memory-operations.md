@@ -46,8 +46,9 @@ path. Capture and recovery do not open SQLite from their real-time path.
 
 ## Local model boundary
 
-Model acquisition is an explicit settings action. Meeting processing accepts an
-installed, catalog-validated model and does not download a model implicitly.
+Meeting processing reuses catalog-validated local models and downloads a missing
+default when needed. Capture remains available offline. An interrupted setup
+leaves the saved audio available for retry.
 After the model is installed, report generation and single-meeting Q&A run
 through the local llama.cpp seam; the inference path has no cloud fallback.
 Transcript, profile instructions, and questions are untrusted data. Generated

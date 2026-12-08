@@ -19,6 +19,7 @@ export interface Hello {
 
 export interface TrackView {
   label: string;
+  endpointId: string | null;
   level: number;
   reading: string;
   health: string;
@@ -45,15 +46,18 @@ export interface RecordingView {
   canPause: boolean;
   paused: boolean;
   error: string;
+  errorSession: string | null;
+  attempt: number;
+  activeSources: SourceChoices | null;
   tracks: { microphone: TrackView; system: TrackView };
-  lost: { track: "microphone" | "system"; label: string; silentFor: number }[];
+  lost: { track: "microphone" | "system"; label: string; since: number }[];
   export: { percent: number | null; label: string; stage: string; sessionId: string | null } | null;
   hotkey: string;
   playback: { active: boolean; sessionId: string | null; position: number; failed: boolean; generation: number };
 }
 
 export interface ReadinessRow {
-  key: "startup" | "inventory" | "transcription" | "summary" | "job" | "attention" | "dictation" | "healthy";
+  key: "startup" | "job" | "attention" | "unavailable";
   tone: Tone;
   text: string;
   action: string;
@@ -79,6 +83,12 @@ export type EndpointSelection =
 export interface SourceChoice {
   enabled: boolean;
   selection: EndpointSelection;
+}
+
+export type SourceChoices = Record<"microphone" | "system", SourceChoice>;
+
+export interface SourceTestResult {
+  tracks: { track: keyof SourceChoices; state: "failed" | "signal" | "silent" }[];
 }
 
 export type StartResult = { status: "started" } | { status: "consent"; notice: string };
@@ -122,6 +132,7 @@ export interface LibraryItem {
 export interface LibraryPage {
   items: LibraryItem[];
   nextCursor: unknown;
+  cursorReset: boolean;
 }
 
 export interface SessionDetail {
@@ -174,6 +185,7 @@ export interface ChatAnswer {
 export interface FilesView {
   final: { format: string; size: string } | null;
   canPrepare: boolean;
+  canTranscribe: boolean;
 }
 
 export type SaveResult = { saved: false } | { saved: true; name: string };

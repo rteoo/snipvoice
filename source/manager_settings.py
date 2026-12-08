@@ -410,7 +410,10 @@ class SettingsActions:
             if self._summary_download is not None and self._summary_download["id"] == model_id:
                 raise RpcFailure(tr("Aguarde o download do modelo de resumo terminar."))
         try:
-            self.summary_models.delete_summary_model(model_id)
+            self.meetings.remove_summary_model(model_id, delete=self.summary_models.delete_summary_model)
+        except RuntimeError as exc:
+            raise RpcFailure(tr("Aguarde a gravação, reprodução ou processamento terminar."),
+                             detail=technical_detail(exc)) from exc
         except Exception as exc:
             raise RpcFailure(tr("Não foi possível remover o modelo."), detail=technical_detail(exc)) from exc
         return {"status": "removed", "message": tr("{name} removido.", name=entry["name"])}

@@ -20,6 +20,7 @@ sys.path.insert(0, SOURCE_DIR)
 import i18n
 from manager_bridge import RpcFailure
 from manager_settings import SettingsActions
+from meeting_support import MeetingController
 from voice_catalog import available_languages, selectable_catalog
 
 WAIT = 5.0
@@ -50,6 +51,9 @@ class FakeMeetings:
             raise RuntimeError("generation conflict")
         self.workspace = dict(self.workspace, generation=expected_generation + 1, **patch)
         return self.workspace
+
+    def remove_summary_model(self, model_id, delete):
+        return delete(model_id)
 
 
 class FakeVoice:
@@ -315,6 +319,19 @@ class ModelTests(SettingsTestCase):
         model_id = self.actions.models({})["summary"][0]["id"]
         self.assertEqual(self.actions.delete_summary_model({"id": model_id})["status"], "confirm")
         self.assertEqual(self.summary.deleted, [])
+        self.assertEqual(self.actions.delete_summary_model({"id": model_id, "confirmed": True})["status"], "removed")
+        self.assertEqual(self.summary.deleted, [model_id])
+
+    def test_summary_removal_waits_for_the_processing_lane(self):
+        model_id = self.actions.models({})["summary"][0]["id"]
+        controller = self.actions.meetings = MeetingController(self.tmp, mock.Mock())
+        controller._processing = True
+        controller._processing_kind = "summary"
+        with self.assertRaisesRegex(RpcFailure, "Aguarde a gravação"):
+            self.actions.delete_summary_model({"id": model_id, "confirmed": True})
+        self.assertTrue(controller.snapshot()["processing"])
+        self.assertEqual(self.summary.deleted, [])
+        controller._processing = False
         self.assertEqual(self.actions.delete_summary_model({"id": model_id, "confirmed": True})["status"], "removed")
         self.assertEqual(self.summary.deleted, [model_id])
 

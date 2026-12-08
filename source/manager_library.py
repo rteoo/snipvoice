@@ -97,6 +97,7 @@ class LibraryActions:
             "library.deleteProfile": self.delete_profile,
             "library.cancelJob": self.cancel_job,
             "library.files": self.files,
+            "library.transcribe": self.transcribe,
             "library.exportText": self.export_text,
             "library.exportAudio": self.export_audio,
             "library.prepareAudio": self.prepare_audio,
@@ -233,8 +234,7 @@ class LibraryActions:
             "modelReady": model_ready,
             "canSaveAnswers": can_save,
             "hint": (tr("Resumo salvo. Escolha um formato para gerar outra versão.") if text
-                     else tr("O resumo será gerado automaticamente com os modelos instalados.") if model_ready
-                     else tr("Instale um modelo de resumo em Configurações → Modelos para gerar automaticamente.")),
+                     else tr("O resumo é gerado localmente após a transcrição.")),
         }
 
     def _transcribed_revision(self, session_id, refusal):
@@ -259,9 +259,6 @@ class LibraryActions:
         if profile.get("disabled"):
             raise RpcFailure(tr("Ative este formato ou escolha outro antes de gerar."))
         revision = self._transcribed_revision(session_id, tr("Transcreva esta gravação antes de gerar o resumo."))
-        if not self.summary_model_installed(settings.summary_model):
-            raise RpcFailure(tr("Instale um modelo de resumo em Configurações → Modelos para continuar."))
-
         def work(event):
             return self.meetings.generate_report(
                 session_id, settings.summary_model, profile=dict(profile), revision=revision,
@@ -445,9 +442,6 @@ class LibraryActions:
         history = self._history(params.get("history", []))
         model = self._settings().summary_model
         revision = self._transcribed_revision(session_id, tr("Transcreva esta gravação antes de conversar sobre ela."))
-        if not self.summary_model_installed(model):
-            raise RpcFailure(tr("O chat responde com um modelo local. Instale um para conversar sobre esta gravação."))
-
         def work(event):
             return self.meetings.ask_this_meeting(session_id, question, model, revision=revision,
                                                   history=history, cancel_event=event)
@@ -507,7 +501,22 @@ class LibraryActions:
             "final": ({"format": str(inventory.get("final_format") or "MP3"), "size": format_storage_size(final)}
                       if final is not None else None),
             "canPrepare": final is None and raw,
+            "canTranscribe": final is not None or raw,
         }
+
+    def transcribe(self, params):
+        session_id = _session_id(params)
+        if not self.files(params)["canTranscribe"]:
+            raise RpcFailure(tr("O áudio desta gravação não está disponível."))
+        settings = self._settings()
+        accepted = self._engine_call(
+            lambda: self.meetings.transcribe(session_id, settings.profile, settings.language,
+                                            settings.summary_model),
+            tr("Não foi possível iniciar o processamento local"),
+        )
+        if not accepted:
+            raise RpcFailure(tr("Há uma captura ou outro processamento em andamento. Tente de novo depois."))
+        return {"accepted": True}
 
     def _engine_call(self, call, fallback):
         try:

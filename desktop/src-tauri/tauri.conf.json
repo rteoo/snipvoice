@@ -17,7 +17,7 @@
         "title": "Snipvoice",
         "width": 1180,
         "height": 760,
-        "minWidth": 720,
+        "minWidth": 320,
         "minHeight": 520,
         "center": true,
         "visible": false,

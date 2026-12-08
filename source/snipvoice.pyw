@@ -194,7 +194,7 @@ def voice_profile_downloading(snapshot, profile, selected_profile):
 
 def voice_status_presentation(voice):
     """Describe actual controller readiness without probing models or disk."""
-    from meeting_gui import PROFILE_LABELS, hotkey_display
+    from meeting_gui import hotkey_display
     snapshot = voice.status_snapshot()
     if not isinstance(snapshot, dict):
         snapshot = {}
@@ -203,10 +203,12 @@ def voice_status_presentation(voice):
         label, tone = tr("Aguardando a gravação"), "warning"
     elif snapshot.get("shortcut_editing"):
         label, tone = tr("Atalhos pausados para configurar"), "info"
+    elif snapshot.get("shortcut_problem"):
+        label, tone = tr("O atalho de ditado está indisponível."), "danger"
     elif state == "unavailable" and snapshot.get("load_failed"):
-        label, tone = tr("Falha ao carregar o ditado. Verifique o modelo em Configurações."), "danger"
-    elif state == "loading":
-        label, tone = tr("Carregando ditado…"), "info"
+        label, tone = tr("Não foi possível preparar o ditado."), "danger"
+    elif state == "loading" or snapshot.get("shortcut_connecting"):
+        label, tone = tr("Preparando o ditado…"), "info"
     elif not voice.is_enabled():
         label, tone = tr("Ditado desligado"), "text_muted"
     elif state == "idle":
@@ -214,25 +216,23 @@ def voice_status_presentation(voice):
     elif state in {"recording", "transcribing", "routing"}:
         label, tone = voice.status_label(), "info"
     else:
-        label, tone = tr("Ditado indisponível. Verifique o modelo em Configurações."), "warning"
-    mode = tr("segurar") if getattr(voice.settings, "activation_mode", "hold") == "hold" else tr("iniciar/parar")
-    detail = " · ".join((tr(PROFILE_LABELS.get(voice.settings.profile, "")),
-                         voice.settings.language, hotkey_display(voice.settings.hotkey), mode))
+        label, tone = tr("Ditado indisponível."), "warning"
+    detail = ""
+    if snapshot.get("shortcut_problem") == macos_permissions.INPUT_MONITORING:
+        detail = tr("Permita o Monitoramento de Entrada para o SnipVoice nos Ajustes do Sistema e reinicie o aplicativo.")
+    elif snapshot.get("shortcut_problem") == macos_permissions.ACCESSIBILITY:
+        detail = tr("Permita a Acessibilidade para o SnipVoice nos Ajustes do Sistema e reinicie o aplicativo.")
+    elif snapshot.get("shortcut_problem"):
+        detail = tr("Tente ativar o atalho novamente.")
+    elif state == "unavailable" and snapshot.get("load_failed"):
+        detail = tr("Verifique a conexão e o espaço livre e tente novamente.")
+    elif state == "idle" and tone == "success":
+        hotkey = hotkey_display(voice.settings.hotkey)
+        if getattr(voice.settings, "activation_mode", "hold") == "hold":
+            detail = tr("Segure {hotkey} para ditar e solte para inserir o texto.", hotkey=hotkey)
+        else:
+            detail = tr("Pressione {hotkey} para ditar e pressione de novo para inserir o texto.", hotkey=hotkey)
     return f"{label}\n{detail}", tone
-
-
-def voice_model_download_message(entry):
-    from voice_catalog import format_size
-
-    return tr(
-        "Baixar o modelo {model} ({size})?\n\n"
-        "{purpose}\n\n"
-        "Licença: {license}\n"
-        "{attribution}\n\n"
-        "O arquivo fica num cache local, não na pasta de snippets.",
-        model=entry["id"], size=format_size(entry["size_bytes"]), purpose=tr(entry["purpose"]),
-        license=entry["license_id"], attribution=entry["attribution"],
-    )
 
 
 def acquire_single_instance_mutex():
@@ -274,7 +274,7 @@ class Snipvoice:
         self.task_runner = BackgroundTaskRunner()
         self.gui = GuiThread(logger=self.logger)
         self.settings_file = os.path.join(self.data_dir, "settings.json")
-        self.settings = load_settings(self.settings_file)
+        self.settings = load_settings(self.settings_file, defaults={"voice_enabled": True})
         i18n.set_language(self.settings.get("language"))
         self.keyboard_controller = Controller()
         timings = platform_support.insertion_timings(self.settings)
@@ -332,6 +332,7 @@ class Snipvoice:
         self.meeting_library = MeetingLibrary(meeting_root, workspace_root=self.data_dir)
         self.meetings = MeetingController(
             meeting_root, self.voice, notify=self.notify_error, library=self.meeting_library,
+            prepare_models=True,
         )
 
     def open_meetings(self, icon=None, item=None):
@@ -569,16 +570,11 @@ class Snipvoice:
             ),
             DictationActions(
                 voice=self.voice, settings_getter=lambda: dict(self.settings),
-                persist_settings=self._persist_voice_settings, commands_getter=lambda: dict(self.snippets),
+                commands_getter=lambda: dict(self.snippets),
                 save_commands=self._save_commands, reload_commands=self._load_commands,
                 on_changed=self.refresh_tray_menu,
             ),
-            ReadinessActions(
-                meetings=self.meetings, voice=self.voice, summary_models=summary_models,
-                settings_getter=lambda: dict(self.settings), startup_status=api.startup_status,
-                voice_status=lambda: {"enabled": bool(self.voice.is_enabled()), "state": self.voice.state,
-                                      "status": self.voice.status_label()},
-            ),
+            ReadinessActions(meetings=self.meetings, startup_status=api.startup_status),
         ]
         self._manager_host = ManagerHost(
             api, executable, logger=self.logger, on_closed=self._tauri_manager_closed,
@@ -626,19 +622,13 @@ class Snipvoice:
         self.settings["language"] = i18n.set_language(language)
         self.refresh_tray_menu()
 
-    def _manager_set_voice_enabled(self, enabled, confirmed):
-        """Bridge worker: the Ditado switch, with the Tk path's model-download consent."""
-        from voice_catalog import catalog_entry
-
+    def _manager_set_voice_enabled(self, enabled, _confirmed):
+        """Bridge worker: the Ditado switch and retry share automatic preparation."""
         if not enabled:
             self.task_runner.start(self._disable_voice, name="voice-disable")
             return {"status": "accepted"}
         if self._voice_microphone_blocked():
             return {"status": "blocked"}
-        entry = catalog_entry(self.voice.settings.profile)
-        if entry is not None and not self.voice.model_installed() and not confirmed:
-            return {"status": "confirm", "title": tr("Entrada por voz"),
-                    "message": voice_model_download_message(entry)}
         self.gui.submit(self._start_voice_enable)
         return {"status": "accepted"}
 
@@ -1086,7 +1076,8 @@ class Snipvoice:
         pixels = max(16, round(size * window.winfo_fpixels("1i") / 96))
         try:
             with Image.open(os.path.join(get_runtime_resource_dir(), "snipvoice.ico")) as icon:
-                icon.size = max(icon.info.get("sizes") or {icon.size})
+                icon.size = min(icon.info.get("sizes") or {icon.size},
+                                key=lambda size: (abs(size[0] - pixels), -size[0]))
                 image = icon.convert("RGBA").resize((pixels, pixels), Image.LANCZOS)
             buffer = io.BytesIO()
             image.save(buffer, format="PNG")
@@ -1138,7 +1129,7 @@ class Snipvoice:
             if macos_permissions.needs_onboarding(status):
                 self.notify_error(tr("Conceda Monitoramento de Entrada e Acessibilidade ao SnipVoice e reinicie."))
         if self.voice.is_enabled():
-            self.voice.enable()
+            self.task_runner.start(self.voice.prepare_dictation, persist=False, name="dictation-preparation")
         if self._meeting_startup_ready:
             self._rebuild_meeting_monitor()
             self.task_runner.start(self._retention_loop, name="retention")
@@ -1309,6 +1300,8 @@ class Snipvoice:
             pystray.MenuItem(lambda _item: tr("Sair"), self.quit_app),
         )
         with Image.open(os.path.join(get_runtime_resource_dir(), "snipvoice.ico")) as image:
+            if platform_support.IS_WINDOWS and (32, 32) in image.info.get("sizes", ()):
+                image.size = (32, 32)
             tray_image = image.copy()
         self.icon = pystray.Icon("snipvoice", tray_image, APP_DISPLAY_NAME, menu,
                                  **platform_support.tray_icon_options())
@@ -1436,7 +1429,7 @@ class Snipvoice:
             self.voice_status_indicator = VoiceStatusIndicator(root, on_open=self._queue_indicator_target)
         host = self._manager_host
         if host:
-            hidden = not host.running
+            hidden = not host.window_visible
         else:
             window = self.manager_window
             hidden = window is None or window.state() in {"withdrawn", "iconic"}
@@ -1526,16 +1519,9 @@ class Snipvoice:
 
 
     def _confirm_and_enable_voice(self, _root=None):
-        from voice_catalog import catalog_entry
-
         if self._voice_microphone_blocked():
             self._refresh_manager_voice_tab()
             return
-        entry = catalog_entry(self.voice.settings.profile)
-        if entry is not None and not self.voice.model_installed():
-            if not messagebox.askyesno(tr("Entrada por voz"), voice_model_download_message(entry)):
-                self._refresh_manager_voice_tab()
-                return
         self._start_voice_enable()
 
     def _voice_microphone_blocked(self):
@@ -1550,7 +1536,7 @@ class Snipvoice:
         return True
 
     def _start_voice_enable(self, _root=None):
-        """GUI thread: enable dictation on the task runner once its model is accepted."""
+        """GUI thread: enable dictation on the task runner."""
         if getattr(self, "_voice_enable_pending", False):
             return
         self._voice_enable_pending = True
@@ -1559,7 +1545,7 @@ class Snipvoice:
         def enable():
             try:
                 if self.voice is voice and not self._quitting.is_set():
-                    voice.enable()
+                    voice.prepare_dictation()
                     self.refresh_tray_menu()
             except Exception:
                 self.notify_error(tr("Não foi possível ativar o ditado. Tente novamente."), key="voice-enable")
@@ -1701,9 +1687,10 @@ class Snipvoice:
         listbox.configure(yscrollcommand=scrollbar.set)
         listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        replacements = dict(
+        baseline = dict(
             getattr(self.voice.settings, "voice_replacements", {}) or {}
         )
+        replacements = dict(baseline)
 
         def redraw():
             listbox.delete(0, tk.END)
@@ -1769,14 +1756,16 @@ class Snipvoice:
                     parent=dialog,
                 )
                 return
-            if not self._persist_voice_settings({"voice_replacements": checked}):
+            result = self.voice.save_replacements(checked, baseline)
+            if result != "saved":
+                message = (tr("As correções mudaram desde que você abriu o editor. Reabra o editor antes de salvar.")
+                           if result == "conflict" else tr("Não foi possível salvar as correções da transcrição."))
                 messagebox.showerror(
                     tr("Falha ao salvar"),
-                    tr("Não foi possível salvar as correções da transcrição."),
+                    message,
                     parent=dialog,
                 )
                 return
-            self.voice.settings.voice_replacements = checked
             dialog.destroy()
 
         ui_theme.button(actions, tr("Salvar"), save_and_close, "primary",
@@ -2022,7 +2011,7 @@ class Snipvoice:
         ).pack(anchor="w")
         tk.Label(
             models_card,
-            text=tr("Baixe somente os modelos que quiser usar. O áudio permanece neste computador."),
+            text=tr("O ditado prepara o modelo automaticamente. O áudio fica neste computador."),
             font=ui.font(9),
             bg=ui.card,
             fg=ui.text_muted,
@@ -2416,9 +2405,8 @@ class Snipvoice:
                 (item for item in visible if item["profile"] == profile),
                 None,
             )
-            if entry is not None and not voice_models.model_is_installed(
-                entry, self.voice.cache_dir
-            ):
+            if (self.voice.is_enabled() and profile != self.voice.settings.profile
+                    and entry is not None and not voice_models.model_is_installed(entry, self.voice.cache_dir)):
                 warning = tr(
                     "Isso vai baixar {size} "
                     "({license}).\n\n{attribution}",
@@ -2616,6 +2604,7 @@ class Snipvoice:
                 checkbox.deselect()
             text, tone = voice_status_presentation(voice)
             status_label.configure(text=text, fg=getattr(ui, tone))
+            refresh_shortcut_action()
             refresh_form()
 
         def on_toggle():
@@ -2649,6 +2638,25 @@ class Snipvoice:
             anchor="w",
         )
         status_label.pack(fill=tk.X, pady=(ui.space_xs, ui.space_lg))
+        def recover_shortcut():
+            problem = self.voice.status_snapshot().get("shortcut_problem")
+            if problem in macos_permissions.PERMISSIONS:
+                macos_permissions.open_settings_pane(problem)
+            else:
+                self._confirm_and_enable_voice()
+
+        shortcut_action = ui_theme.button(main, tr("Tentar novamente"), recover_shortcut, "neutral", resolved=ui)
+
+        def refresh_shortcut_action():
+            problem = self.voice.status_snapshot().get("shortcut_problem")
+            if problem:
+                shortcut_action.configure(text=tr("Abrir Ajustes do Sistema") if problem in macos_permissions.PERMISSIONS
+                                          else tr("Tentar novamente"))
+                shortcut_action.pack(after=status_label, anchor="w", pady=(0, ui.space_md))
+            else:
+                shortcut_action.pack_forget()
+
+        refresh_shortcut_action()
         if on_settings is not None:
             ui_theme.button(main, tr("Configuração do ditado"), on_settings, "neutral",
                             resolved=ui).pack(anchor="w", pady=(0, ui.space_md))

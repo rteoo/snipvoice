@@ -1,7 +1,7 @@
 // Configurações: Geral applies immediately; Ditado, Gravação and Privacidade are saved
 // drafts that survive switching sections; Modelos downloads and removes models.
 import type { Bridge } from "../bridge";
-import { button, h, replace } from "../dom";
+import { h, replace } from "../dom";
 import { tr } from "../i18n";
 import { applyAppearance } from "../theme";
 import type { Appearance, Hello, LocationView } from "../types";
@@ -11,6 +11,8 @@ import { ModelsSettings } from "./settings-models";
 import { PrivacySettings } from "./settings-privacy";
 import { RecordingSettings } from "./settings-recording";
 import { DictationSettings } from "./dictation-settings";
+import { settingsRadio } from "./settings-radio";
+import "../styles/settings.css";
 
 const APPEARANCES: [Appearance, () => string, () => string][] = [
   ["dark", () => tr("Escuro"), () => tr("Tema escuro fixo.")],
@@ -27,7 +29,11 @@ export class SettingsPage {
   private section: Section = "general";
   private readonly appearanceRow = h("div", { class: "segmented", attrs: { role: "radiogroup", "aria-labelledby": "appearance-heading" } });
   private readonly appearanceHint = h("p", { class: "caption" });
+  private readonly selectAppearance: (value: Appearance) => void;
+  private savedAppearance: Appearance;
+  private appearanceWrite = Promise.resolve();
   private readonly tabs = h("div", { class: "tabs settings-tabs", attrs: { role: "tablist", "aria-label": tr("Seções das configurações") } });
+  private readonly sectionSelect = h("select", { class: "settings-section-select", attrs: { "aria-label": tr("Seções das configurações"), "aria-controls": "settings-panel" } });
   private readonly panel = h("div", { class: "page-body settings", attrs: { role: "tabpanel", id: "settings-panel" } });
   private readonly general: HTMLElement;
   private readonly dataLocation: LocationCard;
@@ -42,6 +48,8 @@ export class SettingsPage {
     private readonly onLanguage: (language: string, catalog: Record<string, string>) => void,
     onLibraryChanged: () => void,
   ) {
+    this.savedAppearance = hello.appearance;
+    this.selectAppearance = settingsRadio(this.appearanceRow, APPEARANCES.map(([value, label]) => [value, label()]), (value) => this.setAppearance(value));
     this.dataLocation = new LocationCard(bridge, this.messages, "data", hello.enginePid);
     this.recording = new RecordingSettings(bridge, this.messages, hello.enginePid);
     this.dictation = new DictationSettings(bridge, this.messages);
@@ -56,7 +64,7 @@ export class SettingsPage {
     language.addEventListener("change", () => void this.setLanguage(language));
     this.general = h(
       "div",
-      { class: "stack" },
+      { class: "stack settings-grid settings-general" },
       h(
         "div",
         { class: "card stack-sm" },
@@ -68,6 +76,7 @@ export class SettingsPage {
     );
     const labels: Record<Section, string> = { general: tr("Geral"), dictation: tr("Ditado"), recording: tr("Gravação"), privacy: tr("Privacidade"), models: tr("Modelos") };
     for (const section of SECTIONS) {
+      this.sectionSelect.append(h("option", { text: labels[section], attrs: { value: section } }));
       const tab = h("button", {
         class: "tab",
         text: labels[section],
@@ -75,23 +84,32 @@ export class SettingsPage {
       });
       tab.addEventListener("click", () => this.show(section));
       tab.addEventListener("keydown", (event) => {
-        if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+        let index: number;
+        switch (event.key) {
+          case "Home": index = 0; break;
+          case "End": index = SECTIONS.length - 1; break;
+          case "ArrowRight": index = (SECTIONS.indexOf(section) + 1) % SECTIONS.length; break;
+          case "ArrowLeft": index = (SECTIONS.indexOf(section) - 1 + SECTIONS.length) % SECTIONS.length; break;
+          default: return;
+        }
         event.preventDefault();
-        const step = event.key === "ArrowRight" ? 1 : SECTIONS.length - 1;
-        const next = SECTIONS[(SECTIONS.indexOf(section) + step) % SECTIONS.length] ?? "general";
+        const next = SECTIONS[index] ?? "general";
         this.show(next);
         this.tabs.querySelector<HTMLElement>(`#settings-tab-${next}`)?.focus();
       });
       this.tabs.append(tab);
     }
-    this.element = h("section", { class: "page" }, pageHeader(tr("Configurações")), h("div", { class: "settings-head" }, this.tabs), this.messages.element, this.panel);
+    this.sectionSelect.addEventListener("change", () => this.show(this.sectionSelect.value as Section));
+    this.element = h("section", { class: "page" }, pageHeader(tr("Configurações")), h("div", { class: "settings-head" }, this.tabs, this.sectionSelect), this.messages.element, this.panel);
     this.renderAppearance();
     this.show("general");
   }
 
   /** Opens one section; drafts keep their unsaved values while another is shown. */
   show(section: Section): void {
+    this.finishShortcutCapture();
     this.section = section;
+    this.sectionSelect.value = section;
     this.tabs.querySelectorAll<HTMLElement>("[role=tab]").forEach((tab) => {
       const current = tab.id === `settings-tab-${section}`;
       tab.setAttribute("aria-selected", String(current));
@@ -117,6 +135,10 @@ export class SettingsPage {
     }
   }
 
+  finishShortcutCapture(): void {
+    this.dictation.finishShortcutCapture();
+  }
+
   private async loadLocations(): Promise<void> {
     try {
       const view = await this.bridge.call<Record<"data" | "models", LocationView>>("settings.locations");
@@ -130,40 +152,34 @@ export class SettingsPage {
 
   private renderAppearance(): void {
     const current = this.hello.appearance;
-    replace(
-      this.appearanceRow,
-      ...APPEARANCES.map(([value, label]) => {
-        const node = button(label(), () => void this.setAppearance(value));
-        node.setAttribute("role", "radio");
-        node.setAttribute("aria-checked", String(value === current));
-        node.setAttribute("aria-pressed", String(value === current));
-        return node;
-      }),
-    );
+    this.selectAppearance(current);
     this.appearanceHint.textContent = APPEARANCES.find(([value]) => value === current)?.[2]() ?? "";
   }
 
-  private async setAppearance(value: Appearance): Promise<void> {
-    const previous = this.hello.appearance;
-    if (value === previous) return;
+  private setAppearance(value: Appearance): void {
+    if (value === this.hello.appearance) return;
     this.hello.appearance = value;
     applyAppearance(value);
     this.renderAppearance();
-    try {
-      await this.bridge.call("app.setAppearance", { appearance: value });
-    } catch (error) {
-      // An immediate preference rolls back with its reason.
-      this.hello.appearance = previous;
-      applyAppearance(previous);
-      this.renderAppearance();
-      this.messages.fail(tr("Não foi possível salvar a aparência. Tente de novo."), "", { error });
-    }
+    this.appearanceWrite = this.appearanceWrite.then(async () => {
+      try {
+        await this.bridge.call("app.setAppearance", { appearance: value });
+        this.savedAppearance = value;
+      } catch (error) {
+        if (this.hello.appearance !== value) return;
+        this.hello.appearance = this.savedAppearance;
+        applyAppearance(this.savedAppearance);
+        this.renderAppearance();
+        if (this.appearanceRow.contains(document.activeElement)) this.appearanceRow.querySelector<HTMLElement>("[aria-checked=true]")?.focus();
+        this.messages.fail(tr("Não foi possível salvar a aparência. Tente de novo."), "", { error });
+      }
+    });
   }
 
   private async setLanguage(select: HTMLSelectElement): Promise<void> {
-    if (this.recording.dirty || this.privacy.dirty) {
+    if (this.dictation.dirty || this.recording.dirty || this.privacy.dirty) {
       select.value = this.hello.language;
-      this.messages.fail(tr("Alterações não salvas"), tr("Salve ou descarte Gravação e Privacidade antes de trocar o idioma; a janela é reconstruída."), { tone: "warning" });
+      this.messages.fail(tr("Alterações não salvas"), tr("Salve ou descarte as alterações antes de trocar o idioma; a janela é reconstruída."), { tone: "warning" });
       return;
     }
     select.disabled = true;

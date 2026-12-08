@@ -67,6 +67,7 @@ async function main(): Promise<void> {
       { class: destination === "settings" ? "nav-item settings" : "nav-item", attrs: { type: "button", "aria-label": labels[destination], title: labels[destination] }, on: { click: () => go(destination) } },
       icon(icons[destination]),
       h("span", { class: "nav-label", text: labels[destination] }),
+      destination === "settings" ? h("span", { class: "nav-compact-label", text: tr("Ajustes") }) : null,
       navStates[destination],
     );
   }
@@ -82,7 +83,20 @@ async function main(): Promise<void> {
   root.removeAttribute("aria-busy");
 
   let current: Destination = "voice";
-  function go(destination: Destination): void {
+  const modalOpen = () => document.querySelector("dialog:modal") !== null;
+  const pendingNavigation: (() => void)[] = [];
+  const modalObserver = new MutationObserver(() => {
+    while (!modalOpen() && pendingNavigation.length) pendingNavigation.shift()?.();
+    if (!pendingNavigation.length) modalObserver.disconnect();
+  });
+  function navigateAfterModal(navigate: () => void): void {
+    if (!modalOpen()) return navigate();
+    pendingNavigation.push(navigate);
+    modalObserver.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] });
+  }
+  function go(destination: Destination): boolean {
+    if (modalOpen()) return false;
+    settings.finishShortcutCapture();
     const enteringLibrary = destination === "library" && !library.element.isConnected;
     current = destination;
     for (const item of DESTINATIONS) {
@@ -97,34 +111,38 @@ async function main(): Promise<void> {
     } catch {
       // Preview contexts may block storage; the destination then resets on reload.
     }
+    return true;
   }
   function syncNav(): void {
     for (const destination of DESTINATIONS) navStates[destination].textContent = pages[destination].navState ?? "";
   }
   recording.onChange = syncNav;
   recording.onNavigate = (destination, detail) => {
-    go(destination);
+    if (!go(destination)) return;
     if (detail?.settings) settings.show(detail.settings);
     if (detail?.recordingId) void library.open(detail.recordingId);
   };
   voice.onChange = syncNav;
   voice.onSettings = () => {
-    go("settings");
-    settings.show("dictation");
+    if (go("settings")) settings.show("dictation");
   };
 
   bridge.on<{ destination?: Destination; settingsSection?: "dictation" }>("window.show", (params) => {
-    if (params.destination && DESTINATIONS.includes(params.destination)) go(params.destination);
-    if (params.destination === "settings" && params.settingsSection === "dictation") settings.show("dictation");
+    navigateAfterModal(() => {
+      if (!params.destination || !DESTINATIONS.includes(params.destination) || !go(params.destination)) return;
+      if (params.destination === "settings" && params.settingsSection === "dictation") settings.show("dictation");
+    });
     void showWindow();
   });
   bridge.on<{ id: string }>("library.open", (params) => {
-    go("library");
-    void library.open(params.id);
+    navigateAfterModal(() => {
+      if (go("library")) void library.open(params.id);
+    });
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.ctrlKey && !event.shiftKey && !event.altKey && /^[1-4]$/.test(event.key)) {
+    if (event.defaultPrevented || modalOpen()) return;
+    if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && /^[1-4]$/.test(event.key)) {
       event.preventDefault();
       go(DESTINATIONS[Number(event.key) - 1] ?? "voice");
     } else if (event.key === "F2" && current === "library" && library.hasSelection()) {

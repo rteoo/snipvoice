@@ -29,6 +29,10 @@ from meeting_titles import initial_recording_title, refine_recording_title, safe
 _UNSET = object()
 
 
+class ProcessingCancelled(RuntimeError):
+    """A worker was stopped while its saved inputs remain available."""
+
+
 class _RequestCancellation:
     """Read-only cancellation shared by the controller and one UI request.
 
@@ -45,7 +49,7 @@ class _RequestCancellation:
 
 def _check_request_cancelled(event):
     if event is not None and event.is_set():
-        raise RuntimeError(tr("A operação foi cancelada; o áudio salvo e os arquivos anteriores foram preservados."))
+        raise ProcessingCancelled(tr("A operação foi cancelada; o áudio salvo e os arquivos anteriores foram preservados."))
 
 
 WAVEFORM_POINTS = 360
@@ -69,12 +73,17 @@ JOB_LABELS = {
     "save_answer": N_("o salvamento da resposta"),
     "import": N_("a importação de áudio"),
     "model_import": N_("a importação do modelo"),
+    "model_delete": N_("a remoção do modelo"),
     "export": N_("a exportação"),
     "preview": N_("o teste das fontes"),
 }
 # The steps of one recording's own pipeline. Stopping one keeps the original
 # audio, and the Library offers the step again; every other job just stops.
 PIPELINE_JOBS = frozenset({"final_audio", "transcription", "summary", "capture_cleanup"})
+
+
+class ModelPreparationError(RuntimeError):
+    """A recording is saved and its local processing can be retried."""
 
 
 def processing_job_label(snapshot):
@@ -262,11 +271,12 @@ def _final_audio_path(root, settings, session_id, title=""):
 
 class MeetingController:
     def __init__(self, root, voice, notify=None, capture_factory=NativeCapture, store=None,
-                 library=None, clock=None):
+                 library=None, clock=None, *, prepare_models=False):
         self.root = root
         self.voice = voice
         self.notify = notify or (lambda message: None)
         self.capture_factory = capture_factory
+        self._prepare_models = prepare_models
         self._clock = time.monotonic if clock is None else clock
         # Store initialization/recovery is lazy and runs on an IO worker.
         self._store = store
@@ -303,6 +313,10 @@ class MeetingController:
         self._generation = 0
         self._state = "idle"
         self._session_id = None
+        self._recording_settings = None
+        self._recording_endpoints = {}
+        self._recording_error = ""
+        self._recording_attempt = 0
         self._error = ""
         self._started = 0.0
         self._elapsed = 0.0
@@ -549,6 +563,10 @@ class MeetingController:
                 if elapsed >= PLAYBACK_PROGRESS_INTERVAL:
                     self._playback_position = playback_position
             return {"state": self._state, "session_id": self._session_id,
+                    "recording_settings": self._recording_settings,
+                    "recording_endpoints": dict(self._recording_endpoints),
+                    "recording_error": self._recording_error,
+                    "recording_attempt": self._recording_attempt,
                     "error": self._error, "processing": self._processing,
                     "processing_kind": self._processing_kind,
                     "processing_session": self._processing_session,
@@ -675,6 +693,11 @@ class MeetingController:
             title = initial_recording_title(title)
             self._generation += 1
             self._state, self._error = "starting", ""
+            self._session_id = None
+            self._recording_settings = settings
+            self._recording_endpoints.clear()
+            self._recording_error = ""
+            self._recording_attempt = self._generation
             self._source_errors.clear()
             self._capture_health.clear()
             self._no_audio_alerted.clear()
@@ -732,6 +755,9 @@ class MeetingController:
                                          or not os.path.isdir(settings.destination)):
                 raise ValueError(tr("A pasta padrão de gravações não existe ou não é absoluta."))
             token = self.voice.reserve_for_meeting()
+            if self._stop.is_set():
+                final_status = "cancelled"
+                return
             session_settings = settings.payload()
             # The output directory can contain a user name or client folder.
             # It is an app preference, not recording provenance.
@@ -780,6 +806,9 @@ class MeetingController:
                         self._waveforms[event["track"]].extend(envelope)
                 else:
                     self.store.add_event(session, event)
+                    if event["type"] == "source_changed" and event.get("track") in ("microphone", "system"):
+                        with self._lock:
+                            self._recording_endpoints[event["track"]] = event.get("endpoint_id")
                     if event["type"] == "capture_health" and event.get("track") in ("microphone", "system"):
                         track = event["track"]
                         with self._lock:
@@ -794,14 +823,14 @@ class MeetingController:
                             alert = silent and track not in self._no_audio_alerted
                             if alert:
                                 self._no_audio_alerted.add(track)
-                                self._error = tr(
+                                outage = tr(
                                     "A gravação não está recebendo áudio do {source}. Reconecte o dispositivo; "
                                     "a gravação continua e retoma quando ele voltar.",
                                     source=tr("microfone") if track == "microphone" else tr("sistema"))
                             elif event["state"] == "receiving":
                                 self._no_audio_alerted.discard(track)
                         if alert:
-                            self.notify(self._error)
+                            self.notify(outage)
                     reason = str(event.get("reason", ""))
                     loss = event["type"] == "gap" and _gap_loses_audio(event, reason)
                     if event["type"] == "source_error" or loss:
@@ -883,6 +912,7 @@ class MeetingController:
                         "A gravação foi preservada, mas não foi possível liberar os recursos de áudio. Reinicie o aplicativo.")
             with self._lock:
                 self._error = error or self._error
+                self._recording_error = self._error
                 self._elapsed = max(0.0, time.monotonic() - self._started)
                 self._last_status = final_status
                 self._levels = {"microphone": 0.0, "system": 0.0}
@@ -896,11 +926,10 @@ class MeetingController:
                 self.notify(error)
 
     def _postprocess_recording(self, session_id, title, settings):
-        """Create the final MP3, then run available local processing in order.
+        """Create the final MP3, then run local processing in order.
 
-        New recordings automatically use installed models.  Legacy boolean
-        switches remain compatibility fields, but do not disable processing
-        when a model is available locally.
+        Reuse verified models and prepare missing models when enabled by the
+        application. The legacy workflow switches remain compatibility fields.
         """
         errors = []
         resource_live = False
@@ -918,52 +947,57 @@ class MeetingController:
             # The raw tracks stay canonical; transcription reads them instead.
             errors.append(tr("não foi possível gerar o áudio final: {error}", error=exc))
 
-        transcription_profile = self._installed_voice_profile(settings.profile)
         transcription_ready = False
-        if transcription_profile and not self._cancel.is_set():
+        if not self._cancel.is_set():
             try:
-                with self._lock:
-                    self._postprocess = tr("Transcrevendo localmente")
-                    self._processing_kind = "transcription"
-                from meeting_transcription import transcribe_meeting
-                from voice_catalog import default_language_for_profile
-                self.store.save_processing_state(session_id, "transcription", "processing")
-                transcribe_meeting(
-                    self.store, session_id, transcription_profile,
-                    default_language_for_profile(transcription_profile, settings.language),
-                    self.voice.cache_dir, cancel_event=self._cancel,
-                )
-                if self._cancel.is_set():
-                    self.store.save_processing_state(session_id, "transcription", "cancelled")
-                    errors.append(tr("o processamento automático foi cancelado"))
-                else:
-                    self.store.save_processing_state(session_id, "transcription", "completed")
-                    self._refine_automatic_title(session_id)
-                    transcription_ready = True
-                    self._queue_projection(session_id)
+                transcription_profile = self._prepare_transcription_profile(settings.profile, self._cancel)
+                _check_request_cancelled(self._cancel)
+                if transcription_profile:
+                    with self._lock:
+                        self._postprocess = tr("Transcrevendo localmente")
+                        self._processing_kind = "transcription"
+                    from meeting_transcription import transcribe_meeting
+                    from voice_catalog import default_language_for_profile
+                    self.store.save_processing_state(session_id, "transcription", "processing")
+                    transcribe_meeting(
+                        self.store, session_id, transcription_profile,
+                        default_language_for_profile(transcription_profile, settings.language),
+                        self.voice.cache_dir, cancel_event=self._cancel,
+                    )
+                    if self._cancel.is_set():
+                        self.store.save_processing_state(session_id, "transcription", "cancelled")
+                        errors.append(tr("o processamento automático foi cancelado"))
+                    else:
+                        self.store.save_processing_state(session_id, "transcription", "completed")
+                        self._refine_automatic_title(session_id)
+                        transcription_ready = True
+                        self._queue_projection(session_id)
             except Exception as exc:
                 if getattr(exc, "resource_live", False):
                     resource_live = True
+                cancelled = self._cancel.is_set()
                 self.store.save_processing_state(session_id, "transcription",
-                                                "cancelled" if self._cancel.is_set() else "failed", str(exc)[:4096])
-                errors.append(tr("a transcrição automática falhou: {error}", error=exc))
+                                                "cancelled" if cancelled else "failed", str(exc)[:4096])
+                errors.append(tr("o processamento automático foi cancelado") if cancelled else
+                              tr("a transcrição automática falhou: {error}", error=exc))
 
-        summary_model = self._installed_summary_model(settings.summary_model)
-        if summary_model and transcription_ready and not self._cancel.is_set():
+        if transcription_ready and not self._cancel.is_set():
             try:
-                with self._lock:
-                    self._postprocess = tr("Gerando o resumo local")
-                    self._processing_kind = "summary"
-                from meeting_summary import summarize_meeting
-                self.store.save_processing_state(session_id, "summary", "processing")
-                summarize_meeting(self.store, session_id, summary_model,
-                                  cancel_event=self._cancel)
-                self.store.save_processing_state(session_id, "summary", "completed")
-                self._queue_projection(session_id)
+                if self._prepare_models and not any(
+                        isinstance(segment.get("text"), str) and segment["text"].strip()
+                        for segment in self.library.get_transcript(session_id)):
+                    self.store.save_processing_state(session_id, "summary", "skipped")
+                else:
+                    self._run_local_summary(session_id, settings.summary_model)
             except Exception as exc:
+                cancelled = self._cancel.is_set()
                 self.store.save_processing_state(session_id, "summary",
-                                                "cancelled" if self._cancel.is_set() else "failed", str(exc)[:4096])
-                errors.append(tr("o resumo automático falhou: {error}", error=exc))
+                                                "cancelled" if cancelled else "failed", str(exc)[:4096])
+                errors.append(tr("o processamento automático foi cancelado") if cancelled else
+                              tr("o resumo automático falhou: {error}", error=exc))
+
+        if self._cancel.is_set() and not errors:
+            errors.append(tr("o processamento automático foi cancelado"))
 
         # Raw capture is the fallback for every step above, so it is removed
         # only after the verified MP3 and all automatic processing succeeded.
@@ -979,6 +1013,55 @@ class MeetingController:
         with self._lock:
             self._postprocess = tr("Pós-processamento concluído") if not errors else tr("Processamento interrompido; tente novamente.")
         return errors, resource_live
+
+    def _prepare_transcription_profile(self, preferred, cancel_event):
+        profile = self._installed_voice_profile(preferred)
+        if profile or cancel_event.is_set() or not self._prepare_models:
+            return profile
+        from voice_catalog import DEFAULT_PROFILE, catalog_entry
+        from voice_models import download_model
+
+        entry = catalog_entry(preferred) or catalog_entry(DEFAULT_PROFILE)
+        self._model_preparation_step("transcription", tr("Preparando a transcrição local…"))
+        try:
+            download_model(entry, self.voice.cache_dir, cancel_event=cancel_event)
+        except Exception as exc:
+            _check_request_cancelled(cancel_event)
+            raise ModelPreparationError(tr("Não foi possível preparar a transcrição. Verifique sua conexão e o espaço em disco e tente novamente.")) from exc
+        _check_request_cancelled(cancel_event)
+        return entry["profile"]
+
+    def _prepare_summary_model(self, preferred, cancel_event, *, exact=False):
+        from summary_catalog import DEFAULT_SUMMARY_MODEL, summary_catalog_entry
+        from summary_models import download_summary_model, summary_model_is_installed
+
+        entry = summary_catalog_entry(preferred) or summary_catalog_entry(DEFAULT_SUMMARY_MODEL)
+        selected = entry["id"]
+        if exact:
+            model = selected if summary_model_is_installed(selected) else None
+        else:
+            model = self._installed_summary_model(preferred)
+        if model or cancel_event.is_set() or not self._prepare_models:
+            return model
+        if not exact and entry["requires_acceptance"]:
+            entry = summary_catalog_entry(DEFAULT_SUMMARY_MODEL)
+            selected = entry["id"]
+        if entry["requires_acceptance"]:
+            raise ModelPreparationError(tr("Aceite a licença deste modelo em Configurações → Modelos para usá-lo."))
+        self._model_preparation_step("summary", tr("Preparando o resumo local…"))
+        try:
+            download_summary_model(selected, cancel_event=cancel_event)
+        except Exception as exc:
+            _check_request_cancelled(cancel_event)
+            raise ModelPreparationError(tr("Não foi possível preparar o resumo. Verifique sua conexão e o espaço em disco e tente novamente.")) from exc
+        _check_request_cancelled(cancel_event)
+        return selected
+
+    def _model_preparation_step(self, kind, text):
+        with self._lock:
+            self._postprocess = text
+            if self._state == "postprocessing":
+                self._processing_kind = kind
 
     def installed_transcription_profile(self, preferred=None):
         """Read installed-only ASR selection on an IO worker, using the pipeline's fallback order."""
@@ -1506,6 +1589,7 @@ class MeetingController:
             self._processing_session = session_id
             self._processing_kind = kind
             self._audio_export_progress = None
+            self._postprocess = ""
             self._error = ""
             self._cancel.clear()
 
@@ -1529,21 +1613,40 @@ class MeetingController:
             self._processing_thread.start()
             return True
 
-    def transcribe(self, session_id, profile, language):
+    def transcribe(self, session_id, profile, language, preferred_summary=None):
         def work():
-            self._transcribe_and_summarize(session_id, profile, language)
+            try:
+                self._transcribe_and_summarize(session_id, profile, language, preferred_summary)
+            except Exception:
+                if self._prepare_models:
+                    self._queue_projection(session_id)
+                if not self._cancel.is_set():
+                    raise
         return self._launch_processing(work, session_id=session_id, kind="transcription")
 
     def _transcribe_and_summarize(self, session_id, profile, language, preferred_summary=None):
-        """Run installed-only transcription and summary on one processing lane."""
+        """Run local transcription and summary on one processing lane."""
         from meeting_transcription import transcribe_meeting
+        from voice_runtime import VoiceRuntimeError
 
-        token = self.voice.reserve_for_meeting()
+        token = None
         release = True
         try:
             self._processing_step("transcription")
             self.store.save_processing_state(session_id, "transcription", "processing")
             try:
+                try:
+                    token = self.voice.reserve_for_meeting()
+                except VoiceRuntimeError as exc:
+                    if getattr(exc, "resource_live", False):
+                        raise
+                    raise ModelPreparationError(str(exc)) from exc
+                if self._prepare_models:
+                    from voice_catalog import default_language_for_profile
+                    profile = self._prepare_transcription_profile(profile, self._cancel)
+                    _check_request_cancelled(self._cancel)
+                    language = default_language_for_profile(profile, language)
+                self._model_preparation_step("transcription", tr("Transcrevendo localmente"))
                 transcribe_meeting(
                     self.store, session_id, profile, language,
                     self.voice.cache_dir, cancel_event=self._cancel,
@@ -1571,7 +1674,7 @@ class MeetingController:
                 metadata = self.library.get_session(session_id)
                 stored = metadata.get("settings") if isinstance(metadata, dict) else None
                 preferred_summary = stored.get("meeting_summary_model") if isinstance(stored, dict) else None
-            self._run_installed_summary(session_id, preferred_summary)
+            self._run_local_summary(session_id, preferred_summary)
             return True
         except Exception as exc:
             if getattr(exc, "resource_live", False):
@@ -1580,18 +1683,22 @@ class MeetingController:
                     self._state = "unavailable"
             raise
         finally:
-            if release:
+            if release and token is not None:
                 self.voice.release_meeting(token)
 
-    def _run_installed_summary(self, session_id, preferred=None):
-        """Generate a summary only when a verified local model is installed."""
-        model = self._installed_summary_model(preferred)
-        if not model or self._cancel.is_set():
+    def _run_local_summary(self, session_id, preferred=None):
+        """Generate a summary with a verified local model."""
+        if self._cancel.is_set():
             return False
         from meeting_summary import summarize_meeting
         self._processing_step("summary")
-        self.store.save_processing_state(session_id, "summary", "processing")
         try:
+            model = self._prepare_summary_model(preferred, self._cancel)
+            _check_request_cancelled(self._cancel)
+            if not model:
+                return False
+            self._model_preparation_step("summary", tr("Gerando o resumo local"))
+            self.store.save_processing_state(session_id, "summary", "processing")
             summarize_meeting(self.store, session_id, model, cancel_event=self._cancel)
         except Exception as exc:
             self.store.save_processing_state(session_id, "summary",
@@ -1649,6 +1756,13 @@ class MeetingController:
                 self.voice.release_meeting(token)
         return self._launch_processing(work, kind="model_import")
 
+    def remove_summary_model(self, model, delete=None):
+        """Remove a cache entry while holding the same lane as summary generation."""
+        if delete is None:
+            from summary_models import delete_summary_model
+            delete = delete_summary_model
+        return self._file_work(lambda: delete(model), kind="model_delete")
+
     def import_audio(self, path, settings):
         from meeting_files import import_audio
         def work():
@@ -1657,14 +1771,20 @@ class MeetingController:
                 self._prepare_mp3(session_id, settings=settings)
             finally:
                 self._queue_projection(session_id)
-            transcription_profile = self._installed_voice_profile(settings.profile)
+            transcription_profile = (settings.profile if self._prepare_models else
+                                     self._installed_voice_profile(settings.profile))
             if transcription_profile and not self._cancel.is_set():
                 from voice_catalog import default_language_for_profile
-                self._transcribe_and_summarize(
-                    session_id, transcription_profile,
-                    default_language_for_profile(transcription_profile, settings.language),
-                    settings.summary_model,
-                )
+                try:
+                    self._transcribe_and_summarize(
+                        session_id, transcription_profile,
+                        default_language_for_profile(transcription_profile, settings.language),
+                        settings.summary_model,
+                    )
+                except (ModelPreparationError, ProcessingCancelled) as exc:
+                    # The imported recording and verified MP3 already exist.
+                    # Return its id so the library can offer a direct retry.
+                    self.notify(str(exc))
             self._queue_projection(session_id)
             return session_id
         return self._file_work(work, kind="import", stop_playback=True)
@@ -1969,6 +2089,7 @@ class MeetingController:
             self._processing_session = session_id
             self._processing_kind = kind
             self._audio_export_progress = None
+            self._postprocess = ""
             self._cancel.clear()
             self._file_done.clear()
         try:
@@ -1994,7 +2115,7 @@ class MeetingController:
         def work():
             token = self.voice.reserve_for_meeting()
             try:
-                if not self._run_installed_summary(session_id, model):
+                if not self._run_local_summary(session_id, model):
                     raise ValueError(tr("Nenhum modelo de resumo instalado; instale um modelo local antes de gerar o resumo."))
             finally:
                 self.voice.release_meeting(token)
@@ -2091,8 +2212,11 @@ class MeetingController:
             token = self.voice.reserve_for_meeting()
             try:
                 _check_request_cancelled(event)
+                resolved_model = self._prepare_summary_model(model, event, exact=True) if self._prepare_models else model
+                _check_request_cancelled(event)
+                self._model_preparation_step("summary", tr("Gerando o resumo local"))
                 result = self._intelligence().generate_report(
-                    session_id, model, profile=profile, revision=revision,
+                    session_id, resolved_model, profile=profile, revision=revision,
                     language=language, focus=focus, cancel_event=event,
                 )
                 # Intelligence owns the final cancel check before its immutable
@@ -2111,8 +2235,10 @@ class MeetingController:
             token = self.voice.reserve_for_meeting()
             try:
                 _check_request_cancelled(event)
+                resolved_model = self._prepare_summary_model(model, event, exact=True) if self._prepare_models else model
+                _check_request_cancelled(event)
                 result = self._intelligence().ask_this_meeting(
-                    session_id, question, model, revision=revision,
+                    session_id, question, resolved_model, revision=revision,
                     revision_id=revision_id, language=language,
                     cancel_event=event, include_provenance=True, history=history,
                 )

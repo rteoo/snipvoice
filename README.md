@@ -36,9 +36,9 @@ recordings, shortcuts, process identity, and installers.
 - Atomic final MP3 recording with local capture recovery until finalization.
 - Meeting library with local search, final-MP3 playback, and transcription revisions.
 - WAV, MP3, AAC/M4A, FLAC, OGG, and Opus import plus Markdown and text export.
-- Configurable final-audio destination, automatic transcription and summaries with installed local models, and summary regeneration.
+- Configurable final-audio destination and summary regeneration.
 - Readable full-text transcripts by default, with a timestamped view and complete copy/export after recording.
-- Installed-only meeting transcription; automatic processing never downloads a model.
+- Automatic local transcription and summaries, with verified models prepared on first use.
 - Cited summaries through a built-in llama.cpp runtime and downloadable local models.
 - Deterministic term corrections and optional literal spoken commands.
 - No telemetry, transcript logging, implicit cloud storage, or Sniptype data migration.
@@ -71,8 +71,8 @@ release bundles already include it. Do not substitute PyAV's upstream binary
 wheel when producing a SnipVoice release.
 
 Use `pythonw snipvoice.pyw` on Windows after setup when you do not need console
-output. Models are not bundled. Voice starts disabled until a model is selected
-and the feature is enabled from **Configurar voz…**.
+output. A fresh profile prepares dictation in the background. Existing profiles
+retain their dictation preference.
 
 ### Releases and installers
 
@@ -139,12 +139,10 @@ launch. The Windows installer uses no administrator rights and installs under
 ## First use
 
 1. Start SnipVoice and find its icon in the Windows tray or macOS menu bar.
-2. Open **Configurar voz…**. The SnipVoice window keeps voice setup, recording, the meeting library, and summary models in separate pages listed in its sidebar.
-3. In **Ditado**, choose a profile and language, then download or import its local model.
-4. Enable voice input. Hold `ctrl+alt+space`, speak, and release to transcribe, or select handsfree Start / Stop in **Ditado** and press the shortcut once to start and again to stop.
-5. Use **Gravação** to choose microphone/system sources and record a meeting. The **Abrir Gravação…** tray shortcut opens this page in the same window.
-6. Open **Configurações** to follow the system appearance or choose a fixed light or dark theme. Under **Geral > Idioma**, choose **English (US)** to switch the interface to English; the sidebar then reads Recording, Library, Dictation, and Settings.
-7. In the same tab, choose Qwen3.5 2B/4B or Gemma 4 E2B/E4B, and download the model before generating a summary.
+2. Open **Ditado**. When it shows **Ditado pronto**, hold `Ctrl+Alt+Space`, speak, and release to insert the text. The first download requires an internet connection.
+3. To record a meeting, open **Gravação** and choose **Iniciar gravação**. The recorder follows the system audio devices. Use **Título e fontes de áudio** in the desktop manager to name the recording or test a different device.
+4. Choose **Parar e salvar**. SnipVoice keeps the audio and prepares the transcript and summary locally. Open **Biblioteca** to read them. If transcription failed, the desktop manager offers **Transcrever áudio** under **Arquivos**.
+5. **Configurações** lets you customize shortcuts, language, appearance, and local models.
 
 Escape cancels active dictation. A failed or interrupted utterance remains in
 voice history and can be retried manually without a delayed blind paste.
@@ -195,7 +193,7 @@ in the meeting application. Reopening the main window hides the recording overla
 | Recovery | Append-only 30-second segments, CRC journal, atomic metadata, interrupted-session repair |
 | Workspace | Live source waveforms, pause/resume, meters, title, local search, full-text and timestamped review |
 | Playback | Seek by timestamp and play the saved final MP3 through the current OS output |
-| Processing | Automatic transcription and summary with installed local models, with durable revisions and summary regeneration |
+| Processing | Automatic local transcription and summaries, with first-use model preparation and durable revisions |
 | Files | Timestamp-aligned final MP3 recordings, bounded WAV/MP3/AAC/M4A/FLAC/OGG/Opus import, and text exports |
 
 Selecting an output captures the mix already routed to that device; SnipVoice
@@ -253,9 +251,11 @@ rebuilding it must not be treated as a deletion mechanism for canonical data.
 
 ## Local transcription and summaries
 
-Model downloads happen only after an explicit action in voice settings. Meeting
-processing accepts installed catalog models and never downloads one implicitly.
-Recordings remain usable before transcription and preserve earlier revisions.
+SnipVoice prepares the dictation model at first launch and a summary model when
+there is a transcript to summarize. Recording processing reuses compatible models
+already in the local cache and downloads missing models from the catalog. Audio
+and transcripts stay on this computer. If setup fails offline, the recording
+remains available to process again.
 
 Structured summaries run inside SnipVoice through llama.cpp. Qwen3.5 2B
 Q4_K_M is the recommended default and Qwen3.5 4B favors quality; Gemma 4
@@ -303,8 +303,8 @@ confirmation and cannot be undone. External exports are not deleted by
 these operations. Files and the SQLite index are plaintext; use OS disk
 encryption and protect the user account. Deleting files on an SSD is not
 forensic erasure. There is no telemetry, transcript logging, implicit upload,
-or cloud fallback by default. Local inference uses installed models; model
-acquisition remains an explicit settings action.
+or cloud fallback. Initial setup downloads model files from catalog sources.
+Inference runs on the device.
 Do not commit or share live recordings, personal commands, settings, model
 files, logs, backups, or the SQLite catalog. Playback is blocked during
 recording so SnipVoice does not capture itself.

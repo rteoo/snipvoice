@@ -6,6 +6,7 @@ correction rules run through the real parsers and validators.
 
 import os
 import sys
+import threading
 import types
 import unittest
 from unittest import mock
@@ -18,6 +19,7 @@ from manager_bridge import RpcFailure
 from manager_dictation import DictationActions
 from voice_catalog import available_languages, selectable_catalog
 from voice_commands import CommandConflictError
+from voice_support import VoiceController
 
 # No catalog model lacks language hints today; the tests stand one in.
 ONE_LANGUAGE = "whisper-large-v3"
@@ -33,13 +35,22 @@ MANY_LANGUAGES = next(entry["profile"] for entry in selectable_catalog() if len(
 class FakeVoice:
     def __init__(self):
         self.cache_dir = os.path.join(os.path.dirname(__file__), "tmp", "no-voice-cache")
-        self.settings = types.SimpleNamespace(profile=MANY_LANGUAGES, language="pt-BR", hotkey="ctrl+alt+space",
+        self.settings = types.SimpleNamespace(enabled=True, profile=MANY_LANGUAGES, language="pt-BR", hotkey="ctrl+alt+space",
                                               command_hotkey="ctrl+alt+shift+space", activation_mode="hold",
                                               voice_replacements={"snip voice": "SnipVoice"})
         self.applied = []
         self.accept = True
         self.edits = []
         self.removed = 0
+        self.persisted = []
+        self._options_lock = threading.RLock()
+        self._lock = threading.Lock()
+
+    save_replacements = VoiceController.save_replacements
+
+    def _persist_payload(self, payload):
+        self.persisted.append(payload)
+        return self.accept
 
     def apply_options(self, **options):
         self.applied.append(options)
@@ -61,7 +72,6 @@ class DictationTestCase(unittest.TestCase):
     def setUp(self):
         self.voice = FakeVoice()
         self.saved = {"meeting_hotkey": "ctrl+alt+r"}
-        self.persisted = []
         self.commands = {"meu email": "nome@example.com", "Hand Edited": ""}
         self.command_saves = []
         self.changed = []
@@ -75,7 +85,6 @@ class DictationTestCase(unittest.TestCase):
 
         self.actions = DictationActions(
             voice=self.voice, settings_getter=lambda: dict(self.saved),
-            persist_settings=lambda payload: self.persisted.append(payload) or True,
             commands_getter=lambda: dict(self.commands), save_commands=save_commands,
             reload_commands=lambda: self.reloads.append(True) or True, on_changed=lambda: self.changed.append(True),
         )
@@ -113,14 +122,25 @@ class FormTests(DictationTestCase):
         self.assertEqual(self.voice.applied, [])
 
     def test_a_model_not_downloaded_is_confirmed_first(self):
-        first = self.actions.save({"values": self.values(hotkey="Ctrl+Alt+D")})
+        next_profile = next(entry["profile"] for entry in selectable_catalog() if entry["profile"] != self.voice.settings.profile)
+        values = self.values(profile=next_profile, language="auto", hotkey="Ctrl+Alt+D", activationMode="toggle")
+        first = self.actions.save({"values": values})
         self.assertEqual(first["status"], "confirm")
         self.assertEqual(self.voice.applied, [])
-        saved = self.actions.save({"values": self.values(hotkey="Ctrl+Alt+D", activationMode="toggle"), "confirmed": True})
+        saved = self.actions.save({"values": values, "confirmed": True})
         self.assertEqual(saved["status"], "saved")
         self.assertEqual(self.voice.applied[0]["hotkey"], "ctrl+alt+d")
         self.assertEqual(self.voice.applied[0]["activation_mode"], "toggle")
         self.assertEqual(self.changed, [True])
+
+    def test_changing_only_shortcuts_saves_even_if_the_current_model_is_missing(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled), mock.patch("manager_dictation.voice_models.model_is_installed", return_value=False):
+                self.voice.settings.enabled = enabled
+                saved = self.actions.save({"values": self.values(hotkey="Ctrl+1")})
+                self.assertEqual(saved["status"], "saved")
+                self.assertEqual(self.voice.applied[-1]["hotkey"], "ctrl+1")
+                self.assertEqual(self.voice.settings.enabled, enabled)
 
     def test_a_refused_apply_says_so(self):
         self.voice.accept = False
@@ -169,17 +189,39 @@ class CommandTests(DictationTestCase):
 
 class CorrectionAndModelTests(DictationTestCase):
     def test_corrections_save_to_settings_and_the_controller(self):
-        result = self.actions.save_corrections({"items": [{"source": "snip voice", "replacement": "SnipVoice"},
-                                                          {"source": "teo", "replacement": "Teô"}]})
+        baseline = self.actions.corrections({})["items"]
+        result = self.actions.save_corrections({"baseline": baseline,
+                                               "items": [*baseline, {"source": "teo", "replacement": "Teô"}]})
         self.assertEqual(len(result["items"]), 2)
-        self.assertEqual(self.persisted[0]["voice_replacements"]["teo"], "Teô")
+        self.assertEqual(self.voice.persisted[0]["voice_replacements"]["teo"], "Teô")
         self.assertEqual(self.voice.settings.voice_replacements["teo"], "Teô")
 
     def test_invalid_corrections_change_nothing(self):
+        baseline = self.actions.corrections({})["items"]
         for items in ([{"source": "", "replacement": "x"}], [{"source": "a", "replacement": "b"}, {"source": "A", "replacement": "c"}]):
             with self.subTest(items=items), self.assertRaises(RpcFailure):
-                self.actions.save_corrections({"items": items})
-        self.assertEqual(self.persisted, [])
+                self.actions.save_corrections({"items": items, "baseline": baseline})
+        self.assertEqual(self.voice.persisted, [])
+
+    def test_missing_or_stale_corrections_baseline_does_not_overwrite(self):
+        baseline = self.actions.corrections({})["items"]
+        self.voice.settings.voice_replacements["recent"] = "Recent"
+        for params in ({"items": []}, {"items": [], "baseline": baseline}):
+            with self.subTest(params=params), self.assertRaises(RpcFailure):
+                self.actions.save_corrections(params)
+        self.assertEqual(self.voice.persisted, [])
+        self.assertEqual(self.voice.settings.voice_replacements, {"snip voice": "SnipVoice", "recent": "Recent"})
+
+    def test_failed_persistence_leaves_corrections_unchanged_and_retryable(self):
+        baseline = self.actions.corrections({})["items"]
+        params = {"items": [], "baseline": baseline}
+        self.voice.accept = False
+        with self.assertRaises(RpcFailure):
+            self.actions.save_corrections(params)
+        self.assertEqual(self.actions.corrections({})["items"], baseline)
+        self.voice.accept = True
+        self.assertEqual(self.actions.save_corrections(params)["items"], [])
+        self.assertEqual(self.actions.corrections({})["items"], [])
 
     def test_model_removal_asks_first(self):
         self.assertEqual(self.actions.remove_model({})["status"], "confirm")

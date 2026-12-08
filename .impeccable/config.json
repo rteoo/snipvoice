@@ -1,0 +1,35 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "desktop/src/styles/teo/fonts.css"
+        ],
+        "createdAt": "2026-12-08T00:16:06.541Z",
+        "reason": "Teo Design System 3.2.2 DESIGN.md specifies Inter for interface and body text. SnipVoice bundles Latin and Latin Extended."
+      },
+      {
+        "rule": "overused-font",
+        "value": "geist",
+        "files": [
+          "desktop/src/styles/teo/fonts.css"
+        ],
+        "createdAt": "2026-12-08T00:16:06.702Z",
+        "reason": "Teo Design System 3.2.2 DESIGN.md specifies Geist for display headings."
+      },
+      {
+        "rule": "overused-font",
+        "value": "geist mono",
+        "files": [
+          "desktop/src/styles/teo/fonts.css"
+        ],
+        "createdAt": "2026-12-08T00:16:06.863Z",
+        "reason": "Teo Design System 3.2.2 DESIGN.md specifies Geist Mono for code and machine text."
+      }
+    ]
+  }
+}

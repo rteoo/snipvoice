@@ -1,7 +1,7 @@
 // A synthetic engine for `npm run dev` in a plain browser. It answers the same
 // methods as source/manager_bridge.py with made-up data and stores nothing.
 import type { Transport } from "./bridge";
-import type { SessionState } from "./types";
+import type { SessionState, SourceChoices, SourceTestResult } from "./types";
 
 type Params = Record<string, unknown>;
 
@@ -10,6 +10,10 @@ const DEVICES = [
   { id: "mic-headset", name: "Headset Microphone", kind: "microphone", default: false, communicationsDefault: true },
   { id: "out-speakers", name: "Speakers", kind: "system", default: true, communicationsDefault: true },
 ];
+const SAVED_SOURCES: SourceChoices = {
+  microphone: { enabled: true, selection: { mode: "default", default_role: "multimedia" } },
+  system: { enabled: true, selection: { mode: "default", default_role: "multimedia" } },
+};
 
 const SESSIONS = Array.from({ length: 7 }, (_, index) => ({
   id: `s${index + 1}`,
@@ -32,6 +36,7 @@ const SUMMARY = [
   "Próximos passos:",
   "• Ana envia o resumo ao time até amanhã.",
 ].join("\n");
+const TRANSCRIPT = "Bom dia a todos, vamos começar. Primeiro item: o cronograma da entrega.\n\nFechamos a revisão na sexta.";
 const PROFILES = [
   { id: "meeting_notes", name: "Notas de reunião", description: "Visão geral, decisões e próximos passos.", disabled: false, custom: false, baseName: "Notas de reunião", instructions: "" },
   { id: "interview", name: "Entrevista", description: "Perguntas, respostas e sinais relevantes.", disabled: false, custom: false, baseName: "Entrevista", instructions: "" },
@@ -41,6 +46,9 @@ const PROFILES = [
 export class MockTransport implements Transport {
   private receive: (line: string) => void = () => {};
   private readonly summaries = new Map<string, string>([["s1", SUMMARY]]);
+  private readonly sessions = SESSIONS.map((item) => ({ ...item }));
+  private readonly transcribed = new Set(SESSIONS.filter((item) => item.id !== "s3").map((item) => item.id));
+  private processingSession: string | null = null;
   private readonly trashed: { id: string; name: string; moved: string; expires: string; size: string; expired: boolean }[] = [
     { id: "old1", name: "…a1b2c3d4", moved: "02/10 09:00", expires: "Expirada", size: "18 MB", expired: true },
   ];
@@ -75,6 +83,7 @@ export class MockTransport implements Transport {
   };
   private privacy = { generation: 3, noticeEnabled: true, noticeLanguage: "pt-BR", qaMode: "explicit_save", autoTrash: false, autoTrashDays: "90", trashDays: "30" };
   private recording: "idle" | "recording" | "paused" = "idle";
+  private activeSources: SourceChoices | null = null;
   private started = 0;
   private voiceEnabled = true;
   private timer: number | undefined;
@@ -128,16 +137,20 @@ export class MockTransport implements Transport {
         return { language: "pt-BR", catalog: {} };
       case "recording.state":
         return this.recordingView();
+      case "recording.sources":
+        return SAVED_SOURCES;
       case "recording.devices":
         return { devices: DEVICES };
       case "recording.start":
         if (params.consent !== true) return { status: "consent", notice: "Esta reunião está sendo gravada localmente pelo SnipVoice. Confirme que todas as pessoas foram informadas e consentiram antes de gravar." };
+        this.activeSources = params.sources as SourceChoices;
         this.recording = "recording";
         this.started = Date.now();
         this.timer = window.setInterval(() => this.push("recording.state", this.recordingView()), 200);
         return { status: "started" };
       case "recording.stop":
         this.recording = "idle";
+        this.activeSources = null;
         window.clearInterval(this.timer);
         this.push("recording.state", this.recordingView());
         return { accepted: true };
@@ -145,8 +158,13 @@ export class MockTransport implements Transport {
       case "recording.resume":
         this.recording = method === "recording.pause" ? "paused" : "recording";
         return { accepted: true };
-      case "recording.preview":
-        return { errors: [] };
+      case "recording.preview": {
+        const sources = params.sources as SourceChoices;
+        const tracks: SourceTestResult["tracks"] = [];
+        if (sources.microphone.enabled) tracks.push({ track: "microphone", state: "signal" });
+        if (sources.system.enabled) tracks.push({ track: "system", state: "silent" });
+        return { tracks };
+      }
       case "recording.cancelProcessing":
         return { accepted: true };
       case "voice.state":
@@ -167,12 +185,16 @@ export class MockTransport implements Transport {
       case "voice.copy":
         return { accepted: true };
       case "library.list": {
-        return { items: SESSIONS, nextCursor: null };
+        const query = String(params.query ?? "").trim().toLocaleLowerCase();
+        const items = this.sessions.filter((item) => item.title.toLocaleLowerCase().includes(query)
+          || (this.transcribed.has(item.id) && TRANSCRIPT.toLocaleLowerCase().includes(query)));
+        return { items, nextCursor: null, cursorReset: false };
       }
       case "library.get": {
-        const item = SESSIONS.find((session) => session.id === params.id);
+        const item = this.sessions.find((session) => session.id === params.id);
         if (!item) throw new Error("Gravação não encontrada.");
-        return { ...item, revision: item.status === "Falhou" ? null : "r1", durationSeconds: 720, playable: item.status !== "Falhou" };
+        const transcribed = this.transcribed.has(item.id);
+        return { ...item, revision: transcribed ? "r1" : null, durationSeconds: 720, playable: transcribed };
       }
       case "library.transcript":
         if (params.revision === null) return { text: "", truncated: false, empty: true };
@@ -180,12 +202,15 @@ export class MockTransport implements Transport {
           text:
             params.style === "timestamped"
               ? "00:00:04 Microfone: Bom dia a todos, vamos começar.\n00:00:11 Sistema: Primeiro item: o cronograma da entrega.\n00:01:02 Microfone: Fechamos a revisão na sexta."
-              : "Bom dia a todos, vamos começar. Primeiro item: o cronograma da entrega.\n\nFechamos a revisão na sexta.",
+              : TRANSCRIPT,
           truncated: false,
           empty: false,
         };
-      case "library.rename":
+      case "library.rename": {
+        const item = this.sessions.find((session) => session.id === params.id);
+        if (item && typeof params.title === "string") item.title = params.title;
         return { title: params.title };
+      }
       case "library.summary": {
         const text = this.summaries.get(String(params.id)) ?? "";
         return { text, name: text ? "Notas de reunião" : "", profiles: PROFILES, profileId: "meeting_notes", modelReady: true, canSaveAnswers: true, hint: text ? "Resumo salvo. Escolha um formato para gerar outra versão." : "O resumo será gerado automaticamente com os modelos instalados." };
@@ -205,12 +230,26 @@ export class MockTransport implements Transport {
         return { cancelled: Boolean(cancel) };
       }
       case "library.files":
-        return params.id === "s3" ? { final: null, canPrepare: true } : { final: { format: "MP3", size: "24,1 MB" }, canPrepare: false };
+        return this.transcribed.has(String(params.id)) ? { final: { format: "MP3", size: "24,1 MB" }, canPrepare: false, canTranscribe: true } : { final: null, canPrepare: true, canTranscribe: true };
       case "library.exportText":
       case "library.exportAudio":
         return { saved: true, name: params.format === "text" ? "transcricao.txt" : params.format === "markdown" ? "transcricao.md" : "gravacao.mp3" };
       case "library.prepareAudio":
         return { accepted: true };
+      case "library.transcribe": {
+        const id = String(params.id);
+        const item = this.sessions.find((session) => session.id === id);
+        if (item) Object.assign(item, { state: "processing", status: "Processando", tone: "busy" });
+        this.processingSession = id;
+        this.push("recording.state", this.recordingView());
+        window.setTimeout(() => {
+          this.transcribed.add(id);
+          if (item) Object.assign(item, { state: "completed", status: "Concluída", tone: "default" });
+          this.processingSession = null;
+          this.push("recording.state", this.recordingView());
+        }, 800);
+        return { accepted: true };
+      }
       case "library.importAudio":
         return { id: null };
       case "library.trashPreview":
@@ -218,7 +257,7 @@ export class MockTransport implements Transport {
           eligible: true,
           token: "t1",
           question: [
-            `Mover “${SESSIONS.find((item) => item.id === params.id)?.title ?? ""}” para a lixeira?`,
+            `Mover “${this.sessions.find((item) => item.id === params.id)?.title ?? ""}” para a lixeira?`,
             "",
             "Duração: 00:12:00 · Tamanho: 24,1 MB",
             "Você poderá restaurar esta gravação por 30 dias. Cópias exportadas ficam preservadas.",
@@ -289,7 +328,7 @@ export class MockTransport implements Transport {
         return { moving: true };
       case "dictation.settings":
         return {
-          profiles: [{ id: "balanced", label: "Equilibrado · Parakeet", installed: true }, { id: "whisper-large-v3", label: "Whisper Large Turbo", installed: false }],
+          profiles: [{ id: "balanced", label: "Equilibrado · Parakeet", installed: this.installedModels.has("balanced") }, { id: "whisper-large-v3", label: "Whisper Large Turbo", installed: this.installedModels.has("whisper-large-v3") }],
           languages: {
             balanced: [{ id: "auto", label: "Automático" }, { id: "pt-BR", label: "Português (Brasil)" }],
             "whisper-large-v3": [{ id: "auto", label: "Automático" }, { id: "pt-BR", label: "Português (Brasil)" }],
@@ -300,7 +339,10 @@ export class MockTransport implements Transport {
         };
       case "dictation.save": {
         const values = params.values as typeof this.dictation;
-        if (values.profile === "whisper-large-v3" && params.confirmed !== true) return { status: "confirm", title: "Baixar modelo de voz", message: "Isso vai baixar 1.55 GB (Apache-2.0)." };
+        if (this.voiceEnabled && values.profile !== this.dictation.profile && !this.installedModels.has(values.profile) && params.confirmed !== true) {
+          return { status: "confirm", title: "Baixar modelo de voz", message: "Isso vai baixar o modelo selecionado." };
+        }
+        if (this.voiceEnabled && params.confirmed === true) this.installedModels.add(values.profile);
         this.dictation = { ...values };
         return { status: "saved", settings: this.handle("dictation.settings", {}) };
       }
@@ -311,6 +353,7 @@ export class MockTransport implements Transport {
       case "dictation.commands":
         return { commands: this.commands };
       case "dictation.saveCommands":
+        if (JSON.stringify(params.baseline) !== JSON.stringify(this.commands)) throw new Error("Os comandos mudaram desde que você abriu o editor.");
         this.commands = params.commands as typeof this.commands;
         return { commands: this.commands };
       case "dictation.reloadCommands":
@@ -318,6 +361,7 @@ export class MockTransport implements Transport {
       case "dictation.corrections":
         return { items: this.corrections };
       case "dictation.saveCorrections":
+        if (JSON.stringify(params.baseline) !== JSON.stringify(this.corrections)) throw new Error("As correções mudaram desde que você abriu o editor. Reabra o editor antes de salvar.");
         this.corrections = params.items as typeof this.corrections;
         return { items: this.corrections };
       case "dictation.licenses":
@@ -348,7 +392,6 @@ export class MockTransport implements Transport {
         return { status: "removed", message: "Item removido." };
       case "recording.readiness":
         return { rows: [
-          { key: "summary", tone: "warning", text: "Sem modelo de resumo instalado.", action: "Ver modelos" },
           { key: "attention", tone: "warning", text: "Gravações com problemas nesta página: 1", action: "Ver" },
         ], attentionId: "s3" };
       case "library.play":
@@ -364,7 +407,11 @@ export class MockTransport implements Transport {
         this.push("recording.state", this.recordingView());
         return { stopped: true };
       case "dictation.removeModel":
-        return params.confirmed === true ? { status: "removed" } : { status: "confirm", title: "Remover modelo", message: "A entrada por voz será desligada e só o modelo deste perfil será apagado." };
+        if (params.confirmed !== true) return { status: "confirm", title: "Remover modelo", message: "A entrada por voz será desligada e só o modelo deste perfil será apagado." };
+        this.installedModels.delete(this.dictation.profile);
+        this.voiceEnabled = false;
+        this.push("voice.state", this.voiceView());
+        return { status: "removed" };
       default:
         throw new Error(`unknown method ${method}`);
     }
@@ -398,9 +445,9 @@ export class MockTransport implements Transport {
       elapsed,
       capturing: live,
       previewing: false,
-      processing: false,
-      processingJob: "",
-      processingSession: null,
+      processing: this.processingSession !== null,
+      processingJob: this.processingSession ? "transcrição" : "",
+      processingSession: this.processingSession,
       postprocess: "",
       canStart: !live,
       startBlocker: "",
@@ -410,9 +457,12 @@ export class MockTransport implements Transport {
       canPause: live,
       paused: this.recording === "paused",
       error: "",
+      errorSession: null,
+      attempt: this.started,
+      activeSources: this.activeSources,
       tracks: {
-        microphone: { label: "Microfone", level: level(), reading: live ? "-12.4 dBFS" : "sem sinal", health: live ? "Recebendo sinal" : "", tone: "muted", waveform: wave(0) },
-        system: { label: "Áudio do sistema", level: level() * 0.6, reading: live ? "-21.0 dBFS" : "sem sinal", health: live ? "Conectado · sem som no momento" : "", tone: "muted", waveform: wave(4) },
+        microphone: { label: "Microfone", endpointId: null, level: this.activeSources?.microphone.enabled ? level() : 0, reading: live ? "-12.4 dBFS" : "sem sinal", health: live && this.activeSources?.microphone.enabled ? "Recebendo sinal" : "", tone: "muted", waveform: this.activeSources?.microphone.enabled ? wave(0) : [] },
+        system: { label: "Áudio do sistema", endpointId: null, level: this.activeSources?.system.enabled ? level() * 0.6 : 0, reading: live ? "-21.0 dBFS" : "sem sinal", health: live && this.activeSources?.system.enabled ? "Conectado · sem som no momento" : "", tone: "muted", waveform: this.activeSources?.system.enabled ? wave(4) : [] },
       },
       lost: [],
       export: null,

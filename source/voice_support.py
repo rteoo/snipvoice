@@ -10,6 +10,7 @@ import os
 import threading
 import time
 
+import macos_permissions
 from clipboard_support import Clipboard
 from i18n import N_, tr
 from voice_audio import (
@@ -60,6 +61,9 @@ STATE_TRANSCRIBING = "transcribing"
 STATE_ROUTING = "routing"
 
 _SHUTDOWN_JOIN_SECONDS = 2.0
+# ceiling: wait up to eight seconds off the UI and hotkey threads for startup's
+# native load to settle. A stalled backend keeps the existing exclusive lane.
+_INITIAL_LOAD_WAIT_SECONDS = 8.0
 # The dictation model (~0.8 GB for the default) stays loaded for quick
 # follow-ups and is released after this long without a press or a
 # transcription; the next dictation reloads it (about 1 s) while capture runs.
@@ -170,6 +174,8 @@ class VoiceController:
         self._model_download_active = False
         self._model_download_profile = None
         self._model_download_cancel = threading.Event()
+        self._preparation = None
+        self._initial_native_load = None
         self._capture_factory = capture_factory or AudioCapture
         self._download = download or download_model
         self.cache_dir = cache_dir or self.settings.cache_dir or voice_cache_dir()
@@ -210,6 +216,8 @@ class VoiceController:
         self._form_guard_token = None
         self._partial = ""
         self._monitor = None
+        self._monitor_lock = threading.RLock()
+        self._shortcut_problem = None
         self._hotkey_edit_token = None
         self._hotkey_edit_epoch = 0
         self._hotkey_edit_snapshot = (0, False)
@@ -425,10 +433,11 @@ class VoiceController:
                 return tr("Entrada por voz (baixando modelo…)")
             if not self.settings.enabled:
                 return tr("Entrada por voz")
-            if self._state == STATE_LOADING and self._download_total:
+            state = STATE_LOADING if self._preparation is not None else self._state
+            if state == STATE_LOADING and self._download_total:
                 percent = min(100, int(100 * self._download_done / self._download_total))
                 return tr("Entrada por voz (baixando {percent}%)", percent=percent)
-            return tr(_STATE_LABELS.get(self._state, N_("Entrada por voz")))
+            return tr(_STATE_LABELS.get(state, N_("Entrada por voz")))
 
     def _emit_status(self, *, progress=False):
         # Only byte callbacks are throttled. Capture, cancellation and terminal
@@ -469,6 +478,8 @@ class VoiceController:
 
     def model_download_in_progress(self, profile=None):
         with self._lock:
+            if self._preparation is not None:
+                return profile is None or profile == self._preparation[0]
             if not self._model_download_active:
                 return False
             return profile is None or profile == self._model_download_profile
@@ -499,6 +510,7 @@ class VoiceController:
             return False
         with self._lock:
             if (self._meeting_token is not None or self._model_download_active
+                    or self._preparation is not None
                     or self._state == STATE_LOADING):
                 return False
             self._model_download_active = True
@@ -593,6 +605,18 @@ class VoiceController:
     def set_language(self, language):
         self.apply_options(language=language)
 
+    def save_replacements(self, replacements, expected):
+        """Persist corrections against the editor's snapshot before publishing them."""
+        with self._options_lock:
+            with self._lock:
+                if self.settings.voice_replacements != expected:
+                    return "conflict"
+            if not self._persist_payload({"voice_replacements": replacements}):
+                return "failed"
+            with self._lock:
+                self.settings.voice_replacements = dict(replacements)
+            return "saved"
+
     def apply_options(
         self,
         profile=None,
@@ -608,7 +632,8 @@ class VoiceController:
     def _apply_options(self, profile, language, hotkey, command_hotkey, activation_mode):
         warnings = []
         with self._lock:
-            if self._disable_requested or self._meeting_token is not None or self._shutdown.is_set():
+            if (self._disable_requested or self._meeting_token is not None
+                    or self._preparation is not None or self._shutdown.is_set()):
                 return False
             previous = self.settings
             payload = voice_settings_payload(previous)
@@ -640,6 +665,7 @@ class VoiceController:
                        self.settings.enabled, self._hotkey_edit_epoch)
             accepted = (self.settings is previous and current == admission
                         and not self._disable_requested and self._meeting_token is None
+                        and self._preparation is None
                         and not self._shutdown.is_set())
             if accepted:
                 self.settings = candidate
@@ -720,8 +746,10 @@ class VoiceController:
     def status_snapshot(self):
         """Return one consistent status value for UI callbacks."""
         with self._lock:
+            self._check_listener_locked()
             return {
-                "state": self._state,
+                "state": (STATE_LOADING if self._preparation is not None and self.settings.enabled
+                          else self._state),
                 "mode": self._active_mode,
                 "partial": self._partial,
                 "enabled": bool(self.settings.enabled),
@@ -733,6 +761,8 @@ class VoiceController:
                 "shortcut_editing": self._hotkey_edit_token is not None,
                 "meeting_busy": self._meeting_token is not None,
                 "load_failed": bool(self._load_error),
+                "shortcut_problem": self._shortcut_problem if self.settings.enabled and self._state == STATE_UNAVAILABLE else None,
+                "shortcut_connecting": self._state == STATE_IDLE and self._monitor is None,
                 "download_active": self._model_download_active,
                 "download_profile": self._model_download_profile,
                 "download_done": self._download_done,
@@ -759,6 +789,103 @@ class VoiceController:
                 self._session_form_apply = None
                 self._session_form_apply_guarded = None
 
+    def prepare_dictation(self, *, persist=True):
+        """Enable dictation while letting recordings use audio during the initial download."""
+        with self._lock:
+            if (self._shutdown.is_set() or self._disable_requested or self._model_download_active
+                    or self._state != STATE_UNAVAILABLE
+                    or (self._preparation is not None and not self._preparation[1].is_set())):
+                return
+            preparation = (self.settings.profile, threading.Event())
+            self._preparation = preparation
+            self.settings.enabled = True
+            self._load_error = None
+            self._shortcut_problem = None
+            self._clear_runtime_progress_locked()
+        if persist:
+            self._persist()
+        self._emit_status()
+        # This worker can only read the cache and download model bytes. It does
+        # not own the native backend that recording reservations have to join.
+        try:
+            self.task_runner.start(self._prepare_dictation_model, preparation, name="dictation-model")
+        except RuntimeError:
+            self._finish_dictation_preparation(preparation, tr("Não foi possível ativar o ditado. Tente novamente."))
+
+    def _prepare_dictation_model(self, preparation):
+        profile, cancelled = preparation
+
+        def progress(done, total):
+            with self._lock:
+                if self._preparation is not preparation or cancelled.is_set():
+                    return
+                self._download_done = done
+                self._download_total = total or 0
+            self._emit_status(progress=True)
+
+        error = None
+        try:
+            if cancelled.is_set():
+                return
+            if not self.capture_available():
+                raise VoiceRuntimeError(tr("A captura de áudio não está disponível neste aplicativo."))
+            if not self.provider_available():
+                raise VoiceRuntimeError(tr("Entrada por voz indisponível. Verifique o runtime de transcrição."))
+            self._provider.download_profile(profile, progress=progress, cancel_event=cancelled)
+        except VoiceRuntimeError as exc:
+            error = str(exc)
+        except Exception as exc:  # noqa: BLE001 - never leave initial setup running after an error
+            self._warn(f"Dictation model preparation failed ({type(exc).__name__})")
+            error = tr("Não foi possível preparar o ditado. Verifique sua conexão e o espaço em disco e tente novamente.")
+        finally:
+            self._finish_dictation_preparation(preparation, error)
+
+    def _finish_dictation_preparation(self, preparation, error):
+        with self._lock:
+            if self._preparation is not preparation:
+                return
+            self._preparation = None
+            self._clear_runtime_progress_locked()
+            active = self.settings.enabled and not preparation[1].is_set() and not self._shutdown.is_set()
+            generation = None
+            native_loaded = None
+            if active:
+                self._load_error = error
+                if error is None and self._meeting_token is None:
+                    self._session_generation += 1
+                    generation = self._session_generation
+                    self._state = STATE_LOADING
+                    self._cancel.clear()
+                    native_loaded = self._initial_native_load = threading.Event()
+        self._emit_status()
+        if active and error:
+            self._notify(error, key="voice-load")
+        if generation is not None:
+            try:
+                self._start_worker(self._load_initial_dictation, generation, native_loaded, name="voice-load")
+            except RuntimeError:
+                error = tr("Não foi possível ativar o ditado. Tente novamente.")
+                with self._lock:
+                    self._settle_initial_dictation_locked(native_loaded)
+                    if not self._session_valid_locked(generation, STATE_LOADING):
+                        return
+                    self._state = STATE_UNAVAILABLE
+                    self._load_error = error
+                self._notify(error, key="voice-load")
+                self._emit_status()
+
+    def _load_initial_dictation(self, generation, native_loaded):
+        try:
+            self._load_worker(generation, False)
+        finally:
+            with self._lock:
+                self._settle_initial_dictation_locked(native_loaded)
+
+    def _settle_initial_dictation_locked(self, native_loaded):
+        if self._initial_native_load is native_loaded:
+            self._initial_native_load = None
+        native_loaded.set()
+
     def enable(self):
         if self._shutdown.is_set():
             return
@@ -771,7 +898,7 @@ class VoiceController:
             )
             return
         with self._lock:
-            if self._disable_requested or self._meeting_token is not None:
+            if self._disable_requested or self._meeting_token is not None or self._preparation is not None:
                 return
             if self._model_download_active:
                 blocked_by_download = True
@@ -790,6 +917,7 @@ class VoiceController:
                 generation = self._session_generation
                 self._state = STATE_LOADING
                 self._load_error = None
+                self._shortcut_problem = None
                 self._clear_runtime_progress_locked()
         if blocked_by_download:
             self._notify(
@@ -808,7 +936,10 @@ class VoiceController:
         with self._lock:
             self._disable_requested = True
             self.settings.enabled = False
+            self._shortcut_problem = None
             self._state = STATE_UNAVAILABLE
+            if self._preparation is not None:
+                self._preparation[1].set()
         self._cancel_session_locked(reason="disable")
         joined = self._join_workers(_SHUTDOWN_JOIN_SECONDS)
         with self._lock:
@@ -833,6 +964,8 @@ class VoiceController:
         self._cancel_session_locked(reason="shutdown")
         self._stop_monitor()
         with self._lock:
+            if self._preparation is not None:
+                self._preparation[1].set()
             self._state = STATE_UNAVAILABLE
             self.settings.enabled = False
         self._emit_status()
@@ -1192,7 +1325,7 @@ class VoiceController:
                 self._warn(f"Não foi possível encerrar o histórico de voz: {exc}")
         self._emit_status()
 
-    def _load_worker(self, generation=None):
+    def _load_worker(self, generation=None, allow_download=True):
         with self._lock:
             if generation is None:
                 generation = self._session_generation
@@ -1204,7 +1337,7 @@ class VoiceController:
                 raise VoiceRuntimeError(
                     tr("A captura de áudio não está disponível neste aplicativo.")
                 )
-            if not self._prepare_provider(generation):
+            if not self._prepare_provider(generation, allow_download=allow_download):
                 return
         except (VoiceModelError, VoiceRuntimeError) as exc:
             with self._lock:
@@ -1285,22 +1418,25 @@ class VoiceController:
                 return
         except Exception as exc:
             self._warn(f"Falha ao trocar o perfil de voz; mantendo o anterior: {exc}")
-            rollback_payload = None
-            with self._lock:
-                switch_valid = self._switch_valid_locked(generation)
+            with self._options_lock:
+                with self._lock:
+                    switch_valid = self._switch_valid_locked(generation)
+                    if switch_valid:
+                        # Corrections can be saved while the replacement model is loading.
+                        previous.voice_replacements = dict(self.settings.voice_replacements)
+                        self.settings = previous
+                        rollback_payload = voice_settings_payload(self.settings)
+                        unavailable = False
+                    else:
+                        unavailable = not self.settings.enabled or self._shutdown.is_set()
+                        if unavailable:
+                            self._state = STATE_UNAVAILABLE
                 if switch_valid:
-                    self.settings = previous
-                    rollback_payload = voice_settings_payload(self.settings)
-                    unavailable = False
-                else:
-                    unavailable = not self.settings.enabled or self._shutdown.is_set()
-                    if unavailable:
-                        self._state = STATE_UNAVAILABLE
+                    self._persist_payload(rollback_payload)
             if not switch_valid:
                 if unavailable:
                     self._emit_status()
                 return
-            self._persist_payload(rollback_payload)
             try:
                 if not self._provider.profile_installed(previous.profile):
                     raise VoiceRuntimeError(tr("O modelo anterior não está mais instalado."))
@@ -1321,6 +1457,8 @@ class VoiceController:
                 if emit_status:
                     self._emit_status()
                     return
+                if self._monitor is None:
+                    self._start_monitor()
                 self._emit_status()
                 return
             except Exception:
@@ -1351,7 +1489,7 @@ class VoiceController:
         self._start_monitor()
         self._emit_status()
 
-    def _prepare_provider(self, generation=None):
+    def _prepare_provider(self, generation=None, *, allow_download=True):
         with self._lock:
             if generation is None:
                 generation = self._session_generation
@@ -1374,6 +1512,7 @@ class VoiceController:
             language,
             progress=progress,
             cancel_event=self._cancel,
+            allow_download=allow_download,
         )
         with self._lock:
             if (not self._session_valid_locked(generation, STATE_LOADING)
@@ -2026,6 +2165,10 @@ class VoiceController:
 
     def _idle_unload_loop(self):
         while not self._shutdown.wait(_IDLE_UNLOAD_CHECK_SECONDS):
+            with self._lock:
+                listener_stopped = self._check_listener_locked()
+            if listener_stopped:
+                self._emit_status()
             try:
                 self._release_idle_model()
             except Exception as exc:
@@ -2059,42 +2202,64 @@ class VoiceController:
         # Worker admission still validates the epoch under the state lock.
         return self._hotkey_edit_snapshot
 
+    def _check_listener_locked(self):
+        if (self._state == STATE_IDLE and self._monitor is not None
+                and not self._monitor.is_alive() and self.settings.enabled):
+            self._state = STATE_UNAVAILABLE
+            self._shortcut_problem = "listener"
+            return True
+        return False
+
     def _start_monitor(self):
+        with self._monitor_lock:
+            with self._lock:
+                if (not self.settings.enabled or self._state != STATE_IDLE
+                        or self._meeting_token is not None or self._shutdown.is_set()):
+                    return
+            self._install_monitor()
+        self._emit_status()
+
+    def _install_monitor(self):
         if self._idle_unloader is None:
             self._idle_unloader = threading.Thread(
                 target=self._idle_unload_loop, name="voice-idle-unload", daemon=True,
             )
             self._idle_unloader.start()
         self._stop_monitor()
+        denied = macos_permissions.denied_permissions(macos_permissions.check_permissions())
+        monitor = None
         try:
-            dictation = parse_chord(self.settings.hotkey)
-            command = parse_chord(self.settings.command_hotkey)
-        except ValueError as exc:
-            self._warn(f"Atalho de voz inválido: {exc}")
-            return
-        monitor = VoiceHotkeyMonitor(
-            dictation,
-            command,
-            on_press=self._hotkey_press_from_os,
-            on_release=self._hotkey_release_from_os,
-            on_escape=self._hotkey_escape_from_os,
-            passthrough_state=self.hotkey_edit_state,
-        )
-        try:
+            if denied:
+                raise PermissionError(denied[0])
+            monitor = VoiceHotkeyMonitor(
+                parse_chord(self.settings.hotkey), parse_chord(self.settings.command_hotkey),
+                on_press=self._hotkey_press_from_os, on_release=self._hotkey_release_from_os,
+                on_escape=self._hotkey_escape_from_os, passthrough_state=self.hotkey_edit_state,
+            )
             monitor.start()
         except Exception as exc:
+            if monitor is not None:
+                monitor.stop()
             self._warn(f"Não foi possível observar o atalho de voz: {exc}")
+            with self._lock:
+                if self.settings.enabled and self._state == STATE_IDLE and self._meeting_token is None:
+                    self._state = STATE_UNAVAILABLE
+                    self._shortcut_problem = denied[0] if denied else "listener"
             return
-        self._monitor = monitor
+        with self._lock:
+            self._monitor = monitor
+            self._shortcut_problem = None
 
     def _stop_monitor(self):
-        monitor = self._monitor
-        self._monitor = None
-        with self._hotkey_lock:
-            self._hotkey_events.clear()
-            self._hotkey_overflow = False
-        if monitor is not None:
-            monitor.stop()
+        with self._monitor_lock:
+            with self._lock:
+                monitor = self._monitor
+                self._monitor = None
+            with self._hotkey_lock:
+                self._hotkey_events.clear()
+                self._hotkey_overflow = False
+            if monitor is not None:
+                monitor.stop()
 
     def _start_worker(self, fn, *args, name=None):
         tracked = _TrackedWorker()
@@ -2302,7 +2467,7 @@ class VoiceController:
     def delete_active_model(self):
         """Disable voice, then remove only the catalog directory of the profile."""
         with self._lock:
-            if self._meeting_token is not None:
+            if self._meeting_token is not None or self._preparation is not None:
                 return False
         profile = self.settings.profile
         self.disable()
@@ -2328,7 +2493,8 @@ class VoiceController:
             return self.delete_active_model()
         with self._lock:
             if self._meeting_token is not None or self._state == STATE_LOADING or (
-                    self._model_download_active and self._model_download_profile == profile):
+                    self._model_download_active and self._model_download_profile == profile) or (
+                    self._preparation is not None and self._preparation[0] == profile):
                 return False
         self._provider.delete_profile(profile)
         self._emit_status()
@@ -2338,17 +2504,23 @@ class VoiceController:
     def reserve_for_meeting(self):
         """Temporarily close admission and unload dictation without persisting disable."""
         token = object()
-        with self._lock:
-            if (self._shutdown.is_set() or self._meeting_token is not None
-                    or self._hotkey_edit_token is not None
-                    or self._hotkey_cancel_pending
-                    or self._disable_requested or self._model_download_active
-                    or self._state not in (STATE_IDLE, STATE_UNAVAILABLE)
-                    or self._capture_starting):
-                raise VoiceRuntimeError(tr("Aguarde a entrada por voz terminar antes de gravar."))
-            self._meeting_token = token
-            previous_state = self._state
-            self._state = STATE_UNAVAILABLE
+        deadline = time.monotonic() + _INITIAL_LOAD_WAIT_SECONDS
+        while True:
+            with self._lock:
+                if (self._shutdown.is_set() or self._meeting_token is not None
+                        or self._hotkey_edit_token is not None or self._hotkey_cancel_pending
+                        or self._disable_requested or self._model_download_active or self._capture_starting):
+                    raise VoiceRuntimeError(tr("Aguarde a entrada por voz terminar antes de gravar."))
+                native_loaded = self._initial_native_load
+                if native_loaded is None:
+                    if self._state not in (STATE_IDLE, STATE_UNAVAILABLE):
+                        raise VoiceRuntimeError(tr("Aguarde a entrada por voz terminar antes de gravar."))
+                    self._meeting_token = token
+                    previous_state = self._state
+                    self._state = STATE_UNAVAILABLE
+                    break
+            if not native_loaded.wait(max(0.0, deadline - time.monotonic())):
+                raise VoiceRuntimeError(tr("O ditado está sendo preparado. Tente gravar novamente em instantes."))
         self._emit_status()
         try:
             if not self._join_workers(_SHUTDOWN_JOIN_SECONDS):
@@ -2372,7 +2544,8 @@ class VoiceController:
             if self._meeting_token is not token:
                 return
             self._meeting_token = None
-            restore = self.settings.enabled and not self._shutdown.is_set()
+            restore = (self.settings.enabled and not self._shutdown.is_set()
+                       and self._preparation is None and not self._load_error)
             self._state = STATE_LOADING if restore else STATE_UNAVAILABLE
             generation = self._session_generation
             if restore:

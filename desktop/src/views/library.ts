@@ -3,7 +3,7 @@
 import { allowEngineForeground, type Bridge } from "../bridge";
 import { button, h, icon, replace, STATE_ICONS, stateIcon } from "../dom";
 import { tr } from "../i18n";
-import type { LibraryItem, LibraryPage, RecordingView, SessionDetail, SummaryView, Transcript, TrashPreview } from "../types";
+import type { FilesView, LibraryItem, LibraryPage, RecordingView, SessionDetail, SummaryView, Transcript, TrashPreview } from "../types";
 import { confirmDialog, copyText, MessageSlot, pageHeader, toneText } from "../ui";
 import { FilesPanel } from "./files";
 import { lineStart, Player } from "./player";
@@ -11,14 +11,21 @@ import { SummaryPanel } from "./summary";
 import { openTrash } from "./trash";
 
 const MAX_BACK_STACK = 32;
+const SEARCH_DELAY_MS = 180;
+const TRANSCRIPTION_CHECK_MS = 2200;
 type Style = "full_text" | "timestamped";
 type Section = "transcript" | "summary" | "files";
+type PendingTranscription = { id: string; observed: boolean };
 const SECTIONS: Section[] = ["transcript", "summary", "files"];
 
 export class LibraryView {
   readonly element: HTMLElement;
   readonly messages = new MessageSlot();
+  private readonly listMessages = new MessageSlot();
   private items: LibraryItem[] = [];
+  private query = "";
+  private searchTimer?: number;
+  private listPending = false;
   private cursor: unknown = null;
   private nextCursor: unknown = null;
   private backStack: unknown[] = [];
@@ -28,6 +35,7 @@ export class LibraryView {
   private style: Style = "full_text";
   private section: Section = "transcript";
   private summaryView: SummaryView | null = null;
+  private filesView: FilesView | null | undefined;
   private readonly summary: SummaryPanel;
   private readonly files: FilesPanel;
   private readonly player: Player;
@@ -35,11 +43,13 @@ export class LibraryView {
   private detailToken = 0;
   private transcriptToken = 0;
   private deferredDetailId: string | null = null;
-  private recordingState: Pick<RecordingView, "capturing" | "processingSession" | "processingJob"> | null = null;
+  private recordingState: RecordingView | null = null;
+  private transcription: PendingTranscription | null = null;
+  private transcriptionTimer?: number;
   private importing = false;
   private readonly importButton = button(tr("Importar áudio…"), () => void this.importAudio(), "quiet");
   private readonly tbody = h("tbody");
-  private readonly count = h("p", { class: "caption" });
+  private readonly count = h("p", { class: "caption", attrs: { role: "status" } });
   private readonly pager = h("div", { class: "btn-row" });
   private readonly detailPane = h("div", { class: "detail-pane" });
 
@@ -47,10 +57,17 @@ export class LibraryView {
     private readonly bridge: Bridge,
     private readonly enginePid: number,
   ) {
-    this.summary = new SummaryPanel(bridge, this.messages, enginePid);
-    this.files = new FilesPanel(bridge, this.messages, enginePid, () => void this.deleteSelected());
+    this.summary = new SummaryPanel(bridge, this.messages, enginePid, () => {
+      this.showSection("transcript");
+      this.detailPane.querySelector<HTMLElement>("#tab-transcript")?.focus();
+    });
+    this.files = new FilesPanel(bridge, this.messages, enginePid, () => void this.deleteSelected(), (id) => void this.transcribe(id));
     this.player = new Player(bridge, this.messages);
     bridge.on<RecordingView>("recording.state", (view) => this.updateRecording(view));
+    const search = h("input", { attrs: {
+      type: "search", maxlength: 512, "aria-label": tr("Buscar gravações"), placeholder: tr("Buscar gravações"),
+    } });
+    search.addEventListener("input", () => this.search(search.value));
     this.element = h(
       "section",
       { class: "page" },
@@ -66,6 +83,7 @@ export class LibraryView {
         h(
           "div",
           { class: "library-list" },
+          h("div", { class: "library-search" }, search, this.listMessages.element),
           h(
             "div",
             { class: "table-scroll" },
@@ -111,18 +129,34 @@ export class LibraryView {
   private updateRecording(view: RecordingView): void {
     this.player.update(view);
     const previous = this.recordingState;
+    const wasBlocked = this.transcriptionBlocked;
+    this.recordingState = view;
     const { capturing, processingSession, processingJob } = view;
-    this.recordingState = { capturing, processingSession, processingJob };
+    const transcription = this.transcription;
+    if (transcription) {
+      if (processingSession === transcription.id) {
+        transcription.observed = true;
+        window.clearTimeout(this.transcriptionTimer);
+      } else if (transcription.observed) {
+        this.finishTranscription(transcription.id);
+        return;
+      }
+    }
     if (!previous || !this.element.isConnected) return;
     const jobChanged = previous.processingSession !== processingSession || previous.processingJob !== processingJob;
     if ((previous.capturing && !capturing) || jobChanged) void this.refresh();
     if (jobChanged && this.selected && previous.processingSession === this.selected) this.refreshSelected();
+    else if (wasBlocked !== this.transcriptionBlocked) this.renderTranscriptionAction();
   }
 
   async open(id: string): Promise<void> {
     this.messages.clear();
     this.deferredDetailId = null;
     this.selected = id;
+    if (this.detail?.id !== id) {
+      this.detail = null;
+      replace(this.detailPane, h("p", { class: "caption", text: tr("Carregando…") }));
+    }
     // Rows stay in place so the focused row keeps focus while arrows move the selection.
     this.tbody.querySelectorAll("tr[data-id]").forEach((row) =>
       row.setAttribute("aria-selected", String(row.getAttribute("data-id") === id)));
@@ -130,25 +164,51 @@ export class LibraryView {
   }
 
   async refresh(reset = false): Promise<void> {
-    if (reset) {
-      this.cursor = null;
-      this.backStack = [];
-    }
+    window.clearTimeout(this.searchTimer);
+    if (reset) this.resetPagination();
+    this.lockPager();
+    this.listMessages.clear();
     const token = ++this.listToken;
     try {
-      const page = await this.bridge.call<LibraryPage>("library.list", { cursor: this.cursor });
+      const page = await this.bridge.call<LibraryPage>("library.list", { cursor: this.cursor, query: this.query });
       if (token !== this.listToken) return;
+      if (page.cursorReset) this.resetPagination();
       this.items = page.items;
       this.nextCursor = page.nextCursor ?? null;
     } catch (error) {
       if (token !== this.listToken) return;
-      this.messages.fail(tr("Não foi possível carregar a biblioteca"), "", { error, action: { label: tr("Tentar novamente"), run: () => void this.refresh() } });
+      this.listPending = false;
+      this.listMessages.fail(tr("Não foi possível carregar a biblioteca"), "", { error, action: { label: tr("Tentar novamente"), run: () => void this.refresh() } });
       return;
     }
+    this.listPending = false;
     this.renderRows();
   }
 
+  private search(value: string): void {
+    const query = value.trim();
+    if (query === this.query) return;
+    this.query = query;
+    this.listToken++;
+    this.resetPagination();
+    this.lockPager();
+    window.clearTimeout(this.searchTimer);
+    this.searchTimer = window.setTimeout(() => void this.refresh(), SEARCH_DELAY_MS);
+  }
+
+  private resetPagination(): void {
+    this.cursor = null;
+    this.nextCursor = null;
+    this.backStack = [];
+  }
+
+  private lockPager(): void {
+    this.listPending = true;
+    this.pager.querySelectorAll("button").forEach((control) => (control.disabled = true));
+  }
+
   private page(direction: 1 | -1): void {
+    if (this.listPending) return;
     if (direction === 1 && this.nextCursor !== null) {
       this.backStack = [...this.backStack, this.cursor].slice(-MAX_BACK_STACK);
       this.cursor = this.nextCursor;
@@ -201,7 +261,7 @@ export class LibraryView {
               h(
                 "td",
                 { class: "empty", attrs: { colspan: 2 } },
-                h("p", { text: tr("Nenhuma gravação ainda.") }),
+                h("p", { text: this.query ? tr("Nenhuma gravação encontrada.") : tr("Nenhuma gravação ainda.") }),
               ),
             ),
           ]),
@@ -212,9 +272,9 @@ export class LibraryView {
     const words = count === 1 ? tr("1 gravação") : tr("{count} gravações", { count });
     this.count.textContent = paged ? tr("{count} · página {page}", { count: words, page: this.backStack.length + 1 }) : words;
     const previous = button(tr("‹ Anterior"), () => this.page(-1), "quiet");
-    previous.disabled = !this.backStack.length;
+    previous.disabled = this.listPending || !this.backStack.length;
     const next = button(tr("Próxima ›"), () => this.page(1), "quiet");
-    next.disabled = this.nextCursor === null;
+    next.disabled = this.listPending || this.nextCursor === null;
     replace(this.pager, ...(paged ? [previous, next] : []));
   }
 
@@ -222,6 +282,7 @@ export class LibraryView {
     const token = ++this.detailToken;
     this.transcript = null;
     this.summaryView = null;
+    this.filesView = undefined;
     // The summary needs only the id, so it loads while the session does.
     const summary = this.loadSummary(token, id);
     try {
@@ -229,7 +290,7 @@ export class LibraryView {
       if (token !== this.detailToken) return;
       this.detail = detail;
       this.renderDetail();
-      await Promise.all([this.loadTranscript(token), summary]);
+      await Promise.all([this.loadTranscript(token), this.loadFiles(token, id), summary]);
     } catch (error) {
       if (token !== this.detailToken) return;
       this.detail = null;
@@ -251,7 +312,20 @@ export class LibraryView {
       this.transcript = null;
       this.messages.fail(tr("Não foi possível ler a transcrição"), "", { error });
     }
-    if (this.section === "transcript") this.renderSection();
+    if (this.section !== "files") this.renderSection();
+  }
+
+  private async loadFiles(token: number, id: string): Promise<void> {
+    try {
+      const view = await this.bridge.call<FilesView>("library.files", { id });
+      if (token !== this.detailToken) return;
+      this.filesView = view;
+    } catch (error) {
+      if (token !== this.detailToken) return;
+      this.filesView = null;
+      if (this.section === "files") this.messages.fail(tr("O áudio desta gravação não está disponível."), "", { error });
+    }
+    if (this.section === "files" || (this.section === "transcript" && this.transcript?.empty)) this.renderSection();
   }
 
   private async loadSummary(token: number, id: string): Promise<void> {
@@ -325,10 +399,10 @@ export class LibraryView {
     const panel = this.detailPane.querySelector<HTMLElement>("[role=tabpanel]");
     if (!detail || !panel) return;
     if (this.section === "summary") {
-      this.summary.show(detail.id, this.summaryView);
+      this.summary.show(detail.id, this.summaryView, this.transcript ? !this.transcript.empty : detail.revision === null ? false : null);
       replace(panel, this.summary.element);
     } else if (this.section === "files") {
-      void this.files.show(detail.id);
+      this.files.show(detail.id, this.filesView, this.transcriptionBlocked);
       replace(panel, this.files.element);
     } else {
       replace(panel, ...this.transcriptSection());
@@ -358,7 +432,9 @@ export class LibraryView {
     const body = !transcript
       ? h("p", { class: "caption", text: tr("Carregando transcrição…") })
       : transcript.empty
-        ? h("p", { class: "empty", text: tr("Esta gravação ainda não tem transcrição.") })
+        ? h("div", { class: "empty stack-sm" },
+          h("p", { text: tr("Esta gravação ainda não tem transcrição.") }),
+          this.detail && this.filesView?.canTranscribe ? this.transcribeControl(this.detail.id) : null)
         : this.style === "timestamped" && this.detail?.playable
           ? this.timedTranscript(transcript.text)
           : h("article", { class: "transcript selectable", text: transcript.text, attrs: { tabindex: 0 } });
@@ -369,6 +445,67 @@ export class LibraryView {
       transcript?.truncated ? h("p", { class: "caption text-warning", text: tr("Transcrição extensa: prévia limitada.") }) : null,
       body,
     ];
+  }
+
+  private get transcriptionBlocked(): boolean {
+    const view = this.recordingState;
+    return this.transcription !== null || Boolean(view && (view.state !== "idle" || view.processing || view.previewing));
+  }
+
+  private renderTranscriptionAction(): void {
+    if (this.section === "files" || (this.section === "transcript" && this.transcript?.empty)) this.renderSection();
+  }
+
+  private transcribeControl(id: string): HTMLElement {
+    const control = button(this.transcription?.id === id ? tr("Transcrevendo…") : tr("Transcrever áudio"), () => void this.transcribe(id), "primary");
+    control.disabled = this.transcriptionBlocked;
+    return control;
+  }
+
+  private async transcribe(id: string): Promise<void> {
+    if (id !== this.selected || !this.filesView?.canTranscribe || this.transcriptionBlocked) return;
+    const transcription = { id, observed: false };
+    this.transcription = transcription;
+    this.renderSection();
+    try {
+      await this.bridge.call("library.transcribe", { id });
+      if (this.transcription !== transcription) return;
+      if (this.selected === id) this.messages.say(tr("Processamento local iniciado. O resultado aparecerá quando terminar."));
+      if (!transcription.observed) {
+        this.transcriptionTimer = window.setTimeout(() => void this.checkTranscription(transcription), TRANSCRIPTION_CHECK_MS);
+      }
+    } catch (error) {
+      if (this.transcription !== transcription) return;
+      this.transcription = null;
+      if (this.selected === id) this.messages.fail(tr("O processamento não começou"), "", { error });
+      this.renderTranscriptionAction();
+    }
+  }
+
+  private async checkTranscription(transcription: PendingTranscription): Promise<void> {
+    const { id } = transcription;
+    // A short job can finish between recorder pushes, so confirm that it actually ended.
+    try {
+      const view = await this.bridge.call<RecordingView>("recording.state");
+      if (this.transcription !== transcription || transcription.observed) return;
+      if (view.processingSession === id) {
+        this.transcriptionTimer = window.setTimeout(() => void this.checkTranscription(transcription), TRANSCRIPTION_CHECK_MS);
+        return;
+      }
+    } catch (error) {
+      if (this.transcription !== transcription || transcription.observed) return;
+      if (this.selected === id) this.messages.fail(tr("Não foi possível confirmar o processamento"), "", { error });
+    }
+    this.finishTranscription(id);
+  }
+
+  private finishTranscription(id: string): void {
+    window.clearTimeout(this.transcriptionTimer);
+    this.transcription = null;
+    if (!this.element.isConnected) return;
+    void this.refresh();
+    if (this.selected === id) this.refreshSelected();
+    else this.renderTranscriptionAction();
   }
 
   /** Timestamped lines that play from their time on click or Enter, as Tk's transcript rows do. */
@@ -403,7 +540,7 @@ export class LibraryView {
       if (!result.id) return;
       await this.refresh(true);
       await this.open(result.id);
-      this.messages.say(tr("Áudio importado. A transcrição começa sozinha quando houver um modelo instalado."));
+      this.messages.say(tr("Áudio importado."));
     } catch (error) {
       void this.refresh();
       this.messages.fail(tr("Não foi possível importar o áudio"), "", { error });
@@ -471,6 +608,7 @@ export class LibraryView {
           const row = this.items.find((item) => item.id === detail.id);
           if (row) row.title = result.title;
           this.renderRows();
+          if (this.query) void this.refresh();
           this.messages.say(tr("Título salvo"));
         } catch (error) {
           this.messages.fail(tr("Não foi possível salvar o título. Tente de novo."), "", { error });
