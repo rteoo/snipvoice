@@ -34,10 +34,10 @@ The settings API exposes four operations over the existing private manager bridg
 
 | Method | Input | Effect |
 | --- | --- | --- |
-| `summary.providerSettings` | Empty object | Read the active provider, model ID, credential-presence flags and vault availability |
+| `summary.providerSettings` | Empty object | Read the active provider, API model ID, saved local model ID, local model choices, credential-presence flags and vault availability |
 | `summary.setKey` | Provider ID and key | Create or replace that provider's credential |
 | `summary.deleteKey` | Provider ID | Remove that provider's credential |
-| `summary.saveProvider` | Provider ID and model ID | Select Local, or activate an API route after verifying that the provider has a saved key |
+| `summary.saveProvider` | Provider ID and either an API `model` or an optional `localModel` for Local | Save Local and its model choice together, or activate an API route after verifying that the provider has a saved key |
 
 All four return the same status shape. Credential presence means the vault contains an entry. Authentication and model access are established only when the provider accepts a generation request.
 

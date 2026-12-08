@@ -253,7 +253,7 @@ already in the local cache and downloads missing models from the catalog. Audio
 and transcripts stay on this computer. If setup fails offline, the recording
 remains available to process again.
 
-To use OpenAI, Anthropic, Google AI Studio (Gemini), or OpenRouter, open the recording settings, choose a provider, enter its model ID and save its API key in the masked field. Choosing that provider authorizes both automatic and manual summaries to send transcript text to it. Provider usage charges and data policies apply. OpenRouter can route the request to the host serving the chosen model. Audio, dictation, transcription, and meeting chat stay on the device. Choose Local to stop sending new summaries. Replace or remove saved keys in the same settings. The OS user credential store protects the keys separately from SnipVoice settings and backups.
+Choose the summary provider and model in **Settings → Recording → Summary generation**. Select **Local** to pick a model from the built-in catalog. For OpenAI, Anthropic, Google AI Studio (Gemini), or OpenRouter, enter the provider's model ID and save its API key in the masked field. Saving that provider authorizes both automatic and manual summaries to send transcript text to it. Provider usage charges and data policies apply. OpenRouter can route the request to the host serving the chosen model. Audio, dictation, transcription, and meeting chat stay on the device. Select **Local** and save to stop sending new summaries. Replace or remove saved keys in the same section. The OS user credential store protects the keys separately from SnipVoice settings and backups.
 
 Local summaries run inside SnipVoice through llama.cpp. Qwen3.5 2B
 Q4_K_M is the recommended default and Qwen3.5 4B favors quality; Gemma 4

@@ -5,6 +5,8 @@ import threading
 import summary_credentials as vault
 from i18n import tr
 from manager_bridge import INVALID_PARAMS, RpcFailure
+from meeting_settings import resolve_summary_route
+from summary_catalog import is_known_summary_model, summary_catalog
 from summary_providers import PROVIDERS, is_valid_key, is_valid_model
 
 
@@ -37,27 +39,36 @@ class SummaryProviderActions:
             model = raw.get("meeting_summary_api_model", "")
             if not is_valid_model(provider, model):
                 model = ""
+            _, local_model = resolve_summary_route({"meeting_summary_model": raw.get("meeting_summary_model")})
+            local_models = [{"id": entry["id"], "label": tr(entry["label"])} for entry in summary_catalog()]
             try:
                 keys = {provider: vault.has_key(provider) for provider in PROVIDERS}
                 available = True
             except vault.SummaryCredentialError:
                 keys = dict.fromkeys(PROVIDERS, False)
                 available = False
-            return {"provider": provider, "model": model,
+            return {"provider": provider, "model": model, "localModel": local_model, "localModels": local_models,
                     "keys": keys, "keyStoreAvailable": available}
 
     def save(self, params):
         provider = self._provider(params, allow_local=True)
-        model = params.get("model", "")
+        payload = {"meeting_summary_provider": provider, "meeting_summary_api_model": ""}
         with self._lock:
             if provider == "local":
-                model = ""
+                if "localModel" in params:
+                    model = params["localModel"]
+                    if not isinstance(model, str) or not is_known_summary_model(model):
+                        raise RpcFailure(tr("O modelo de resumo selecionado não existe no catálogo."),
+                                         code=INVALID_PARAMS)
+                    payload["meeting_summary_model"] = model
             else:
+                model = params.get("model", "")
                 if not isinstance(model, str) or not is_valid_model(provider, model):
                     raise RpcFailure(tr("Informe um identificador de modelo válido."), code=INVALID_PARAMS)
                 if not self._vault_operation(vault.has_key, provider):
                     raise RpcFailure(tr("Salve uma chave de API para este provedor primeiro."), code=INVALID_PARAMS)
-            if not self._save_settings({"meeting_summary_provider": provider, "meeting_summary_api_model": model}):
+                payload["meeting_summary_api_model"] = model
+            if not self._save_settings(payload):
                 raise RpcFailure(tr("Não foi possível salvar. Tente novamente."))
             return self.settings({})
 

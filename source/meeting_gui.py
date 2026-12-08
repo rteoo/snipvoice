@@ -108,7 +108,6 @@ PROCESSING_STAGES = ("audio", "transcription", "summary", "capture_cleanup")
 # The narrowest readable title column (about 20 characters); duration and date
 # give way first, so the title stays the recording's identity at the smallest window.
 SESSION_TITLE_MIN = 190
-SUMMARY_LABELS = {entry["id"]: entry["label"] for entry in summary_catalog()}
 SUMMARY_PROVIDERS = {
     "local": "Local",
     "openai": "OpenAI",
@@ -822,6 +821,12 @@ class MeetingWindow:
         self.data_location, self.relocate_data = data_location, relocate_data
         self.models_location, self.relocate_models = models_location, relocate_models
         self.settings_getter, self.persist_settings = settings_getter, persist_settings
+        if summary_provider_actions is None:
+            from manager_summary_providers import SummaryProviderActions
+
+            summary_provider_actions = SummaryProviderActions(
+                settings_getter, lambda payload: persist_settings(payload) is not False,
+            )
         self.summary_provider_actions = summary_provider_actions
         self.on_settings_changed = on_settings_changed
         self.on_recording_state_changed = on_recording_state_changed
@@ -2007,7 +2012,6 @@ class MeetingWindow:
         self.language_display = tk.StringVar(self.window, tr(LANGUAGE_LABELS[self.settings.language]))
         self.hotkey = tk.StringVar(self.window)
         self.summary_model = tk.StringVar(self.window, self.settings.summary_model)
-        self.summary_display = tk.StringVar(self.window, tr(SUMMARY_LABELS[self.settings.summary_model]))
         self.endpoint_vars = {track: tk.StringVar(self.window) for track in ("microphone", "system")}
         self.endpoint_boxes = {}
         defaults = self.recording_defaults_parent
@@ -2031,22 +2035,15 @@ class MeetingWindow:
             defaults, textvariable=self.language_display, state="readonly",
         )
         self.language_box.bind("<<ComboboxSelected>>", self._language_changed)
-        self.summary_box = ttk.Combobox(
-            defaults, textvariable=self.summary_display,
-            values=[tr(label) for label in SUMMARY_LABELS.values()], state="readonly",
-        )
-        self.summary_box.bind("<<ComboboxSelected>>", self._summary_display_changed)
         default_rows = [
-            (tr("Modelo de transcrição local"), self.profile_box),
-            (tr("Idioma"), self.language_box),
-            (tr("Atalho de gravação (opcional)"), self._entry(defaults, self.hotkey)),
-            (tr("Modelo de resumo local"), self.summary_box),
+            ("profile", tr("Modelo de transcrição local"), self.profile_box),
+            ("language", tr("Idioma"), self.language_box),
+            ("hotkey", tr("Atalho de gravação (opcional)"), self._entry(defaults, self.hotkey)),
         ]
         self.recording_validation_fields = {}
         self.recording_field_errors = {}
-        for index, (label, widget) in enumerate(default_rows):
+        for index, (name, label, widget) in enumerate(default_rows):
             row = 2 + index * 2
-            name = ("profile", "language", "hotkey", "summary_model")[index]
             self.recording_validation_fields[name] = widget
             self._label(defaults, label, anchor="w", bg=self.ui.card).grid(
                 row=row, column=0, sticky="w", padx=(0, self.ui.space_lg), pady=self.ui.space_xs,
@@ -2110,8 +2107,7 @@ class MeetingWindow:
         )
         note.grid(row=note_row, column=0, sticky="ew", pady=note_pady)
         self._build_settings_bar(recording_settings, "recording")
-        if self.summary_provider_actions is not None:
-            self._build_summary_provider_card(recording_settings)
+        self._build_summary_provider_card(recording_settings)
         self._build_settings_bar(privacy, "privacy")
         # Setup and transport on the left, the live signal on the right: side
         # by side the page fits the window instead of scrolling one tall card.
@@ -2349,14 +2345,8 @@ class MeetingWindow:
         self._summary_provider_status = tk.StringVar(self.window)
         self._summary_provider_model = tk.StringVar(self.window)
         self._summary_provider_key_status = tk.StringVar(self.window)
-        for text, variable in (
-            ("", self._summary_provider_active),
-            (tr("Ao salvar um provedor externo, os resumos automáticos e manuais enviam o texto "
-                "da transcrição ao serviço escolhido e podem gerar cobranças. Selecione Local e "
-                "salve para interromper novos envios."), None),
-        ):
-            self._wrap_label(card, text, textvariable=variable, bg=self.ui.card,
-                             fg=self.ui.text_muted, anchor="w", justify="left").pack(fill="x")
+        self._wrap_label(card, "", textvariable=self._summary_provider_active, bg=self.ui.card,
+                         fg=self.ui.text_muted, anchor="w", justify="left").pack(fill="x")
         self._label(card, tr("Provedor de resumo"), bg=self.ui.card).pack(anchor="w", pady=(self.ui.space_sm, 0))
         self._summary_provider_pick = ttk.Combobox(
             card, values=[tr(label) for label in SUMMARY_PROVIDERS.values()], state="disabled",
@@ -2364,8 +2354,21 @@ class MeetingWindow:
         self._summary_provider_pick.current(0)
         self._summary_provider_pick.pack(fill="x")
         self._summary_provider_pick.bind("<<ComboboxSelected>>", self._summary_provider_changed)
+        self._summary_provider_local = tk.Frame(card, bg=self.ui.card)
+        local = self._summary_provider_local
+        self._label(local, tr("Modelo de resumo local"), bg=self.ui.card).pack(
+            anchor="w", pady=(self.ui.space_sm, 0))
+        self._summary_provider_local_pick = ttk.Combobox(local, state="disabled")
+        self._summary_provider_local_pick.pack(fill="x")
+        self._summary_provider_local_pick.bind("<<ComboboxSelected>>", lambda _event: self._sync_summary_provider_card())
         self._summary_provider_remote = tk.Frame(card, bg=self.ui.card)
         remote = self._summary_provider_remote
+        self._wrap_label(
+            remote, tr("Ao salvar um provedor externo, os resumos automáticos e manuais enviam o texto "
+                       "da transcrição ao serviço escolhido e podem gerar cobranças. Selecione Local e "
+                       "salve para interromper novos envios."),
+            bg=self.ui.card, fg=self.ui.text_muted, anchor="w", justify="left",
+        ).pack(fill="x", pady=(self.ui.space_sm, 0))
         self._label(remote, tr("Identificador do modelo"), bg=self.ui.card).pack(anchor="w", pady=(self.ui.space_sm, 0))
         self._summary_provider_model_entry = self._entry(remote, self._summary_provider_model)
         self._summary_provider_model_entry.pack(fill="x")
@@ -2392,7 +2395,7 @@ class MeetingWindow:
         self._summary_provider_buttons = tk.Frame(card, bg=self.ui.card)
         self._summary_provider_buttons.pack(fill="x", pady=(self.ui.space_sm, 0))
         self._summary_provider_save = self._button(
-            self._summary_provider_buttons, tr("Salvar provedor"), self._save_summary_provider, accent=True,
+            self._summary_provider_buttons, tr("Salvar"), self._save_summary_provider, accent=True,
         )
         self._summary_provider_save.pack(side="left", padx=(0, self.ui.space_xs))
         self._summary_provider_retry = self._button(
@@ -2407,6 +2410,10 @@ class MeetingWindow:
 
     def _picked_summary_provider(self):
         return tuple(SUMMARY_PROVIDERS)[self._summary_provider_pick.current()]
+
+    def _picked_local_summary_model(self):
+        index = self._summary_provider_local_pick.current()
+        return self._summary_provider_state["localModels"][index]["id"] if index >= 0 else ""
 
     def _summary_provider_mapped(self, _event):
         if self._summary_provider_state is None:
@@ -2428,7 +2435,9 @@ class MeetingWindow:
         available = loaded and state["keyStoreAvailable"]
         remote = loaded and provider != "local"
         key_present = remote and state["keys"].get(provider, False)
-        dirty = loaded and (provider != state["provider"] or model != state["model"])
+        local_model = self._picked_local_summary_model() if loaded else ""
+        dirty = loaded and (provider != state["provider"] or
+                            (model != state["model"] if remote else local_model != state["localModel"]))
         self._summary_provider_active.set(
             tr("Provedor ativo: {provider}", provider=tr(SUMMARY_PROVIDERS[state["provider"]])) if loaded else "",
         )
@@ -2437,12 +2446,17 @@ class MeetingWindow:
             else tr("Chave de API salva") if key_present else tr("Nenhuma chave de API salva"),
         )
         self._summary_provider_pick.configure(state="readonly" if idle else "disabled")
+        self._summary_provider_local_pick.configure(state="readonly" if idle else "disabled")
         self._summary_provider_model_entry.configure(state="normal" if idle else "disabled")
         self._summary_provider_key.configure(state="normal" if idle and available else "disabled")
         self._summary_provider_set_key.configure(state="normal" if idle and available else "disabled")
         self._summary_provider_delete_key.configure(state="normal" if idle and key_present else "disabled")
-        ready = dirty and (provider == "local" or model and key_present)
+        ready = dirty and (model and key_present if remote else local_model)
         self._summary_provider_save.configure(state="normal" if idle and ready else "disabled")
+        if loaded and provider == "local":
+            self._summary_provider_local.pack(fill="x", before=self._summary_provider_buttons)
+        else:
+            self._summary_provider_local.pack_forget()
         if remote:
             self._summary_provider_remote.pack(fill="x", before=self._summary_provider_buttons)
         else:
@@ -2451,7 +2465,7 @@ class MeetingWindow:
             self._summary_provider_downstream.pack(fill="x", pady=(self.ui.space_xs, 0))
         else:
             self._summary_provider_downstream.pack_forget()
-        if not self._summary_provider_busy and not available:
+        if not self._summary_provider_busy and (not loaded or remote and not available):
             self._summary_provider_retry.pack(side="left")
         else:
             self._summary_provider_retry.pack_forget()
@@ -2462,9 +2476,15 @@ class MeetingWindow:
     def _save_summary_provider(self):
         provider = self._picked_summary_provider()
         self._summary_provider_key.delete(0, "end")
+        params = {"provider": provider}
+        if provider == "local":
+            local_model = self._picked_local_summary_model()
+            if local_model != self._summary_provider_state["localModel"]:
+                params["localModel"] = local_model
+        else:
+            params["model"] = self._summary_provider_model.get().strip()
         self._request_summary_provider(
-            self.summary_provider_actions.save,
-            {"provider": provider, "model": self._summary_provider_model.get().strip()},
+            self.summary_provider_actions.save, params,
             tr("Provedor de resumo salvo."), reset=True,
         )
 
@@ -2504,8 +2524,16 @@ class MeetingWindow:
             else:
                 use_saved = reset or self._summary_provider_state is None
                 self._summary_provider_state = state
+                self.summary_model.set(state["localModel"])
+                self.raw_settings.update(meeting_summary_provider=state["provider"],
+                                         meeting_summary_api_model=state["model"],
+                                         meeting_summary_model=state["localModel"])
                 if use_saved:
                     self._summary_provider_pick.current(tuple(SUMMARY_PROVIDERS).index(state["provider"]))
+                    self._summary_provider_local_pick.configure(values=[entry["label"] for entry in state["localModels"]])
+                    index = next(index for index, entry in enumerate(state["localModels"])
+                                 if entry["id"] == state["localModel"])
+                    self._summary_provider_local_pick.current(index)
                     self._summary_provider_model.set(state["model"])
                 self._summary_provider_status.set(receipt)
             self._sync_summary_provider_card()
@@ -2541,10 +2569,6 @@ class MeetingWindow:
         self._park_cancel(self.summary_download_cancel_button, "grid", row=0, column=1,
                           padx=(self.ui.space_sm, 0))
         self._refresh_summary_models()
-
-    def _summary_display_changed(self, _event=None):
-        self.summary_model.set(next(key for key, label in SUMMARY_LABELS.items()
-                                    if tr(label) == self.summary_display.get()))
 
     def _refresh_summary_models(self):
         for button in self.summary_model_buttons.values():
@@ -3311,7 +3335,7 @@ class MeetingWindow:
         self.privacy_trash_button.pack(anchor="w")
 
     def _draft_variables(self, section):
-        names = (("profile", "language", "hotkey", "summary_model", "destination", "voice_boost")
+        names = (("profile", "language", "hotkey", "destination", "voice_boost")
                  if section == "recording" else
                  ("privacy_notice_enabled", "privacy_notice_language", "qa_mode",
                   "whole_meeting_auto", "whole_meeting_after_days", "trash_days"))
@@ -3327,7 +3351,6 @@ class MeetingWindow:
         if section == "recording":
             self.profile_display.set(profile_display_label(self.profile.get()))
             self._profile_changed()
-            self.summary_display.set(tr(SUMMARY_LABELS[self.summary_model.get()]))
             self.destination_label.set(destination_display(self.destination.get()))
         else:
             self._sync_raw_policy_controls()
@@ -3338,7 +3361,7 @@ class MeetingWindow:
             raise ValueError(tr("Aguarde o carregamento das configurações antes de gravar ou salvar."))
         values = self._draft_values("recording")
         payload = {"meeting_" + name: values[name] for name in
-                   ("hotkey", "summary_model", "destination", "voice_boost", "language", "profile")}
+                   ("hotkey", "destination", "voice_boost", "language", "profile")}
         raw = dict(self.raw_settings, **payload)
         if values["profile"] == FOLLOW_DICTATION:
             raw["voice_profile"] = self._effective_profile()
@@ -4940,7 +4963,6 @@ class MeetingWindow:
         self.language_display.set(tr(LANGUAGE_LABELS[settings.language]))
         self.hotkey.set(settings.hotkey)
         self.summary_model.set(settings.summary_model)
-        self.summary_display.set(tr(SUMMARY_LABELS[settings.summary_model]))
         self._profile_changed()
         self.options.clear()
         self._render_devices()
@@ -5090,7 +5112,7 @@ class MeetingWindow:
                     meeting_auto_summary=True,
                     meeting_voice_boost=bool(self.voice_boost.get()),
                     meeting_profile=self.profile.get(), meeting_language=self.language.get(),
-                    meeting_hotkey=self.hotkey.get(), meeting_summary_model=self.summary_model.get())
+                    meeting_hotkey=self.hotkey.get())
         for track in ("microphone", "system"):
             label = self.endpoint_vars[track].get()
             selection = dict(self.options[track]).get(label)
@@ -5100,14 +5122,14 @@ class MeetingWindow:
         return validated_settings(data, data.get("voice_hotkey", DEFAULT_DICTATION_HOTKEY),
                                   data.get("voice_command_hotkey", DEFAULT_COMMAND_HOTKEY))
 
-    def _saved_settings(self, settings, error):
+    def _saved_settings(self, payload, error):
         if error:
             self._fail("settings", tr("Não foi possível salvar as configurações"),
                        tr("As configurações anteriores continuam valendo. Tente salvar de novo."),
                        error=error)
             return
-        self.settings = settings
-        self.raw_settings.update(settings.payload())
+        self.raw_settings.update(payload)
+        self.settings = resolve_meeting_settings(self.raw_settings)
         self._sync_shortcut_hint()
         self._say("settings", tr("Configurações salvas para a próxima gravação."))
         if self.on_settings_changed:
@@ -5119,7 +5141,6 @@ class MeetingWindow:
             return
         try:
             payload = self._recording_settings_payload()
-            settings = resolve_meeting_settings(dict(self.raw_settings, **payload))
             values = self._draft_values("recording")
         except (ValueError, StopIteration) as exc:
             self._fail("settings", tr("Não foi possível salvar as configurações"),
@@ -5135,7 +5156,7 @@ class MeetingWindow:
             result = persist(payload)
             if result is False:
                 raise ValueError(tr("Não foi possível salvar as configurações. Tente novamente."))
-            return settings
+            return payload
         def saved(value, error):
             self._saved_settings(value, error)
             self._section_saved("recording", values, not error)

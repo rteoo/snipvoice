@@ -182,6 +182,8 @@ export type SummaryProvider = "local" | RemoteSummaryProvider;
 export interface SummaryProviderSettings {
   provider: SummaryProvider;
   model: string;
+  localModel: string;
+  localModels: Choice[];
   keys: Record<RemoteSummaryProvider, boolean>;
   keyStoreAvailable: boolean;
 }
@@ -230,7 +232,6 @@ export interface RecordingValues {
   profile: string;
   language: string;
   hotkey: string;
-  summaryModel: string;
   destination: string;
   voiceBoost: boolean;
 }
@@ -238,7 +239,6 @@ export interface RecordingValues {
 export interface RecordingSettingsView {
   profiles: Choice[];
   languages: Record<string, Choice[]>;
-  summaryModels: (Choice & { installed: boolean })[];
   values: RecordingValues;
   destinationLabel: string;
   microphoneEnabled: boolean;

@@ -57,8 +57,9 @@ export class RecordingSettings {
   }
 
   private accept(view: RecordingSettingsView): void {
-    this.view = view;
-    this.draft = { ...view.values };
+    const { profile, language, hotkey, destination, voiceBoost } = view.values;
+    this.draft = { profile, language, hotkey, destination, voiceBoost };
+    this.view = { ...view, values: { ...this.draft } };
     this.destinationLabel = view.destinationLabel;
   }
 
@@ -89,11 +90,6 @@ export class RecordingSettings {
       draft.language = value;
       this.render();
     });
-    const summaries = view.summaryModels.map((model) => ({ id: model.id, label: model.label }));
-    const summary = select("recording-summary", summaries, draft.summaryModel, (value) => {
-      draft.summaryModel = value;
-      this.render();
-    });
     const hotkey = h("input", { attrs: { id: "recording-hotkey", type: "text", maxlength: 80, autocomplete: "off", spellcheck: "false" } });
     hotkey.placeholder = "ctrl+alt+r";
     hotkey.value = draft.hotkey;
@@ -113,7 +109,6 @@ export class RecordingSettings {
     const advanced = h("details", { class: "settings-advanced" },
       h("summary", { text: tr("Opções avançadas de modelos") }),
       h("label", { class: "field" }, h("span", { text: tr("Modelo de transcrição local") }), profile),
-      h("label", { class: "field" }, h("span", { text: tr("Modelo de resumo local") }), summary),
     );
     advanced.open = this.element.querySelector<HTMLDetailsElement>(".settings-advanced")?.open ?? false;
     replace(
