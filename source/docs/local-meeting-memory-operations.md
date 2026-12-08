@@ -49,8 +49,12 @@ path. Capture and recovery do not open SQLite from their real-time path.
 Meeting processing reuses catalog-validated local models and downloads a missing
 default when needed. Capture remains available offline. An interrupted setup
 leaves the saved audio available for retry.
-After the model is installed, report generation and single-meeting Q&A run
-through the local llama.cpp seam; the inference path has no cloud fallback.
+With Local selected, an installed model handles reports and meeting Q&A through llama.cpp.
+Selecting an API provider in Recording settings authorizes sending transcript excerpts and
+summary instructions to that provider for automatic and manual reports. Meeting Q&A
+continues to use the local model. Provider errors preserve the source transcript for retry.
+Store backups exclude API keys. After moving to another computer, enter the key in
+Recording settings for that computer's OS user account.
 Transcript, profile instructions, and questions are untrusted data. Generated
 reports and answers must remain bounded and cite resolvable transcript segment
 IDs. Unknown owners and deadlines remain unknown. Review generated decisions,

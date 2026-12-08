@@ -20,7 +20,7 @@ from i18n import N_, tr
 from meeting_audio import NativeCapture
 from meeting_mixdown import MixdownCancelled, export_mixdown
 from meeting_library import MeetingLibrary, REPORT_HISTORY_LIMIT as LIBRARY_REPORT_HISTORY_LIMIT
-from meeting_settings import resolve_meeting_settings
+from meeting_settings import resolve_meeting_settings, resolve_summary_route
 from meeting_store import MeetingStore
 from meeting_storage import compact_capture, recover_capture_compaction, verify_final_audio, verify_mp3_file
 from meeting_titles import initial_recording_title, refine_recording_title, safe_filename_stem
@@ -83,7 +83,7 @@ PIPELINE_JOBS = frozenset({"final_audio", "transcription", "summary", "capture_c
 
 
 class ModelPreparationError(RuntimeError):
-    """A recording is saved and its local processing can be retried."""
+    """A recording is saved and its processing can be retried."""
 
 
 def processing_job_label(snapshot):
@@ -139,7 +139,7 @@ def _report_history_projection(report):
     if isinstance(model, dict):
         result["model"] = {
             key: model[key]
-            for key in ("id", "sha256", "runtime", "context_limit")
+            for key in ("id", "sha256", "runtime", "context_limit", "provider")
             if key in model and isinstance(model[key], (str, int, float, bool))
         }
     reviewed = report.get("reviewed_artifact")
@@ -271,12 +271,13 @@ def _final_audio_path(root, settings, session_id, title=""):
 
 class MeetingController:
     def __init__(self, root, voice, notify=None, capture_factory=NativeCapture, store=None,
-                 library=None, clock=None, *, prepare_models=False):
+                 library=None, clock=None, *, prepare_models=False, settings_getter=None):
         self.root = root
         self.voice = voice
         self.notify = notify or (lambda message: None)
         self.capture_factory = capture_factory
         self._prepare_models = prepare_models
+        self._settings_getter = settings_getter
         self._clock = time.monotonic if clock is None else clock
         # Store initialization/recovery is lazy and runs on an IO worker.
         self._store = store
@@ -420,14 +421,16 @@ class MeetingController:
         if language == "en":
             return (
                 "This meeting is being recorded locally by SnipVoice. "
-                "Audio and transcripts stay on this device and are not uploaded by the app. "
+                "Audio stays on this device. If an API summary provider is selected, "
+                "SnipVoice sends transcript text to that service. "
                 "Please confirm that everyone has been informed and consents before recording."
             )
         if language != "pt-BR":
             raise ValueError(tr("O idioma do aviso de gravação é inválido."))
         return (
             "Esta reunião está sendo gravada localmente pelo SnipVoice. "
-            "O áudio e as transcrições ficam neste dispositivo e não são enviados pelo app. "
+            "O áudio fica neste dispositivo. Se um provedor de API for selecionado para os resumos, "
+            "o SnipVoice envia o texto da transcrição a esse serviço. "
             "Confirme que todas as pessoas foram informadas e consentiram antes de gravar."
         )
 
@@ -926,7 +929,7 @@ class MeetingController:
                 self.notify(error)
 
     def _postprocess_recording(self, session_id, title, settings):
-        """Create the final MP3, then run local processing in order.
+        """Create the final MP3, transcribe locally, then generate a summary.
 
         Reuse verified models and prepare missing models when enabled by the
         application. The legacy workflow switches remain compatibility fields.
@@ -988,7 +991,7 @@ class MeetingController:
                         for segment in self.library.get_transcript(session_id)):
                     self.store.save_processing_state(session_id, "summary", "skipped")
                 else:
-                    self._run_local_summary(session_id, settings.summary_model)
+                    self._run_summary(session_id, settings.summary_model)
             except Exception as exc:
                 cancelled = self._cancel.is_set()
                 self.store.save_processing_state(session_id, "summary",
@@ -1625,7 +1628,7 @@ class MeetingController:
         return self._launch_processing(work, session_id=session_id, kind="transcription")
 
     def _transcribe_and_summarize(self, session_id, profile, language, preferred_summary=None):
-        """Run local transcription and summary on one processing lane."""
+        """Run transcription and summary on one processing lane."""
         from meeting_transcription import transcribe_meeting
         from voice_runtime import VoiceRuntimeError
 
@@ -1674,7 +1677,7 @@ class MeetingController:
                 metadata = self.library.get_session(session_id)
                 stored = metadata.get("settings") if isinstance(metadata, dict) else None
                 preferred_summary = stored.get("meeting_summary_model") if isinstance(stored, dict) else None
-            self._run_local_summary(session_id, preferred_summary)
+            self._run_summary(session_id, preferred_summary)
             return True
         except Exception as exc:
             if getattr(exc, "resource_live", False):
@@ -1686,27 +1689,54 @@ class MeetingController:
             if release and token is not None:
                 self.voice.release_meeting(token)
 
-    def _run_local_summary(self, session_id, preferred=None):
-        """Generate a summary with a verified local model."""
+    def _summary_route(self, preferred, *, keep_local_choice=False):
+        if self._settings_getter is None:
+            return "local", preferred
+        provider, model = resolve_summary_route(self._settings_getter())
+        if provider == "local" and keep_local_choice and preferred is not None:
+            model = preferred
+        return provider, model
+
+    def _authorize_summary_request(self, provider, model):
+        # A running job keeps one route. A setting change stops any later
+        # requests in that job, including reductions of long transcripts.
+        if self._summary_route(None) != (provider, model):
+            raise RuntimeError(tr("O provedor ou o modelo de resumo mudou. Gere o resumo novamente."))
+
+    def _run_summary(self, session_id, preferred=None, *, keep_local_choice=False):
+        """Generate the session summary with the current effective route."""
         if self._cancel.is_set():
             return False
         from meeting_summary import summarize_meeting
         self._processing_step("summary")
+        provider = None
         try:
-            model = self._prepare_summary_model(preferred, self._cancel)
+            provider, model = self._summary_route(preferred, keep_local_choice=keep_local_choice)
+            if provider == "local":
+                model = self._prepare_summary_model(model, self._cancel)
             _check_request_cancelled(self._cancel)
             if not model:
-                return False
-            self._model_preparation_step("summary", tr("Gerando o resumo local"))
+                if provider == "local":
+                    return False
+                raise ValueError(tr("Informe um ID de modelo válido para o provedor de resumo."))
+            self._model_preparation_step("summary", tr("Gerando o resumo local") if provider == "local"
+                                         else tr("Gerando o resumo com o provedor da API"))
             self.store.save_processing_state(session_id, "summary", "processing")
-            summarize_meeting(self.store, session_id, model, cancel_event=self._cancel)
+            route = {} if provider == "local" else {
+                "provider": provider,
+                "authorize_request": lambda: self._authorize_summary_request(provider, model),
+            }
+            summarize_meeting(self.store, session_id, model, cancel_event=self._cancel, **route)
         except Exception as exc:
             self.store.save_processing_state(session_id, "summary",
                                             "cancelled" if self._cancel.is_set() else "failed", str(exc)[:4096])
+            if provider != "local":
+                raise ModelPreparationError(str(exc)) from exc
             raise
-        self.store.save_processing_state(session_id, "summary", "cancelled" if self._cancel.is_set() else "completed")
-        if not self._cancel.is_set():
-            self._queue_projection(session_id)
+        # A result returned after the atomic write is committed even if a late
+        # cancel arrives before the processing state is published.
+        self.store.save_processing_state(session_id, "summary", "completed")
+        self._queue_projection(session_id)
         return True
 
     def _refine_automatic_title(self, session_id):
@@ -2115,7 +2145,7 @@ class MeetingController:
         def work():
             token = self.voice.reserve_for_meeting()
             try:
-                if not self._run_local_summary(session_id, model):
+                if not self._run_summary(session_id, model, keep_local_choice=True):
                     raise ValueError(tr("Nenhum modelo de resumo instalado; instale um modelo local antes de gerar o resumo."))
             finally:
                 self.voice.release_meeting(token)
@@ -2212,12 +2242,19 @@ class MeetingController:
             token = self.voice.reserve_for_meeting()
             try:
                 _check_request_cancelled(event)
-                resolved_model = self._prepare_summary_model(model, event, exact=True) if self._prepare_models else model
+                provider, resolved_model = self._summary_route(model, keep_local_choice=True)
+                if provider == "local" and self._prepare_models:
+                    resolved_model = self._prepare_summary_model(resolved_model, event, exact=True)
                 _check_request_cancelled(event)
-                self._model_preparation_step("summary", tr("Gerando o resumo local"))
+                self._model_preparation_step("summary", tr("Gerando o resumo local") if provider == "local"
+                                             else tr("Gerando o resumo com o provedor da API"))
+                route = {} if provider == "local" else {
+                    "provider": provider,
+                    "authorize_request": lambda: self._authorize_summary_request(provider, resolved_model),
+                }
                 result = self._intelligence().generate_report(
                     session_id, resolved_model, profile=profile, revision=revision,
-                    language=language, focus=focus, cancel_event=event,
+                    language=language, focus=focus, cancel_event=event, **route,
                 )
                 # Intelligence owns the final cancel check before its immutable
                 # write. Once it returns, a committed report remains a success.

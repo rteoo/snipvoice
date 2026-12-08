@@ -4,6 +4,7 @@ import { button, h, replace } from "../dom";
 import { tr } from "../i18n";
 import type { RecordingSettingsView, RecordingValues } from "../types";
 import type { MessageSlot } from "../ui";
+import { SummaryProviderSettingsCard } from "./settings-summary-provider";
 
 /** The bar every draft form ends with: what state the draft is in, Discard, Save. */
 export function saveBar(state: { dirty: boolean; saving: boolean; receipt: string }, onDiscard: () => void, onSave: () => void): HTMLElement {
@@ -22,25 +23,37 @@ export class RecordingSettings {
   private destinationLabel = "";
   private saving = false;
   private receipt = "";
+  private readonly summaryProvider: SummaryProviderSettingsCard;
 
   constructor(
     private readonly bridge: Bridge,
     private readonly messages: MessageSlot,
     private readonly enginePid: number,
-  ) {}
+  ) {
+    this.summaryProvider = new SummaryProviderSettingsCard(bridge);
+  }
 
   get dirty(): boolean {
+    return this.recordingDirty || this.summaryProvider.dirty;
+  }
+
+  private get recordingDirty(): boolean {
     return this.view !== null && this.draft !== null && JSON.stringify(this.draft) !== JSON.stringify(this.view.values);
   }
 
   async load(): Promise<void> {
-    if (this.dirty) return this.render();
+    void this.summaryProvider.load();
+    if (this.recordingDirty) return this.render();
     try {
       this.accept(await this.bridge.call<RecordingSettingsView>("settings.recording"));
     } catch (error) {
       this.messages.fail(tr("Não foi possível carregar as configurações"), "", { error });
     }
     this.render();
+  }
+
+  clearSummaryKey(): void {
+    this.summaryProvider.clearKey();
   }
 
   private accept(view: RecordingSettingsView): void {
@@ -128,6 +141,7 @@ export class RecordingSettings {
         h("p", { class: "caption", text: tr("Configurações valem para a próxima gravação. A pasta local padrão fica ao lado da biblioteca.\nO sistema inclui todos os sons do dispositivo escolhido. Use fones para reduzir duplicação acústica.") }),
       ),
       h("div", { class: "save-slot" }),
+      this.summaryProvider.element,
     );
     if (focused) this.element.querySelector<HTMLElement>(`#${focused}`)?.focus();
     this.renderBar();
@@ -135,7 +149,7 @@ export class RecordingSettings {
 
   private renderBar(): void {
     const slot = this.element.querySelector(".save-slot");
-    if (slot) replace(slot as HTMLElement, saveBar({ dirty: this.dirty, saving: this.saving, receipt: this.receipt }, () => this.discard(), () => void this.save()));
+    if (slot) replace(slot as HTMLElement, saveBar({ dirty: this.recordingDirty, saving: this.saving, receipt: this.receipt }, () => this.discard(), () => void this.save()));
   }
 
   private async chooseDestination(): Promise<void> {

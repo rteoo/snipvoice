@@ -3,6 +3,7 @@
 .settings > .stack.settings-models { max-width: 960px; }
 .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .settings-grid > .save-slot,
+.settings-grid > .settings-summary-provider,
 .settings-general > :last-child,
 .settings-dictation > .settings-wide,
 .settings-privacy > .settings-trash { grid-column: 1 / -1; }
@@ -12,6 +13,8 @@
 .settings-grid .path-row input { min-width: 0; }
 .settings-advanced summary { cursor: pointer; color: var(--color-text-muted); }
 .settings-advanced > :not(summary) { margin-top: 8px; }
+.settings-summary-provider .field { max-width: 420px; }
+.settings-summary-provider .btn-row { flex-wrap: wrap; }
 .settings-dictation > .card:last-of-type .btn-row { flex-wrap: wrap; }
 .settings-privacy .card { gap: 6px; }
 .settings-privacy .caption { margin: 0; }

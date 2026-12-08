@@ -38,7 +38,7 @@ recordings, shortcuts, process identity, and installers.
 - WAV, MP3, AAC/M4A, FLAC, OGG, and Opus import plus Markdown and text export.
 - Configurable final-audio destination and summary regeneration.
 - Readable full-text transcripts by default, with a timestamped view and complete copy/export after recording.
-- Automatic local transcription and summaries, with verified models prepared on first use.
+- Automatic local transcription and a choice of local or API-generated summaries.
 - Cited summaries through a built-in llama.cpp runtime and downloadable local models.
 - Deterministic term corrections and optional literal spoken commands.
 - No telemetry, transcript logging, implicit cloud storage, or Sniptype data migration.
@@ -141,7 +141,7 @@ launch. The Windows installer uses no administrator rights and installs under
 1. Start SnipVoice and find its icon in the Windows tray or macOS menu bar.
 2. Open **Ditado**. When it shows **Ditado pronto**, hold `Ctrl+Alt+Space`, speak, and release to insert the text. The first download requires an internet connection.
 3. To record a meeting, open **Gravação** and choose **Iniciar gravação**. The recorder follows the system audio devices. Use **Título e fontes de áudio** in the desktop manager to name the recording or test a different device.
-4. Choose **Parar e salvar**. SnipVoice keeps the audio and prepares the transcript and summary locally. Open **Biblioteca** to read them. If transcription failed, the desktop manager offers **Transcrever áudio** under **Arquivos**.
+4. Choose **Parar e salvar**. SnipVoice keeps the audio, transcribes it locally and uses your selected summary provider. Open **Biblioteca** to read the result.
 5. **Configurações** lets you customize shortcuts, language, appearance, and local models.
 
 Escape cancels active dictation. A failed or interrupted utterance remains in
@@ -193,7 +193,7 @@ in the meeting application. Reopening the main window hides the recording overla
 | Recovery | Append-only 30-second segments, CRC journal, atomic metadata, interrupted-session repair |
 | Workspace | Live source waveforms, pause/resume, meters, title, local search, full-text and timestamped review |
 | Playback | Seek by timestamp and play the saved final MP3 through the current OS output |
-| Processing | Automatic local transcription and summaries, with first-use model preparation and durable revisions |
+| Processing | Local transcription, optional API summaries, first-use local model preparation, and durable revisions |
 | Files | Timestamp-aligned final MP3 recordings, bounded WAV/MP3/AAC/M4A/FLAC/OGG/Opus import, and text exports |
 
 Selecting an output captures the mix already routed to that device; SnipVoice
@@ -249,22 +249,24 @@ reports. Treat `library.sqlite`, its `-wal`/`-shm` sidecars, backups, logs, and
 trash as private meeting data. Deleting the catalog loses only the projection;
 rebuilding it must not be treated as a deletion mechanism for canonical data.
 
-## Local transcription and summaries
+## Transcription and summary providers
 
-SnipVoice prepares the dictation model at first launch and a summary model when
-there is a transcript to summarize. Recording processing reuses compatible models
+By default, SnipVoice prepares the dictation model at first launch and a local summary model when
+there is a transcript to summarize. Local processing reuses compatible models
 already in the local cache and downloads missing models from the catalog. Audio
 and transcripts stay on this computer. If setup fails offline, the recording
 remains available to process again.
 
-Structured summaries run inside SnipVoice through llama.cpp. Qwen3.5 2B
+To use OpenAI, Anthropic, Google AI Studio (Gemini), or OpenRouter, open the recording settings, choose a provider, enter its model ID and save its API key in the masked field. Choosing that provider authorizes both automatic and manual summaries to send transcript text to it. Provider usage charges and data policies apply. OpenRouter can route the request to the host serving the chosen model. Audio, dictation, transcription, and meeting chat stay on the device. Choose Local to stop sending new summaries. Replace or remove saved keys in the same settings. The OS user credential store protects the keys separately from SnipVoice settings and backups.
+
+Local summaries run inside SnipVoice through llama.cpp. Qwen3.5 2B
 Q4_K_M is the recommended default and Qwen3.5 4B favors quality; Gemma 4
 E2B/E4B are Google's current options.
 Gemma E2B is 3.12 GiB; the higher-capacity E4B is 4.80 GiB and contains about 8B
 total parameters. The **Configurações** tab shows the effective and total counts before download.
 Downloads use a fixed catalog, stream to a resumable partial
 file, and become usable only after their exact size and SHA-256 match.
-After a model is installed, summary inference makes no network request. Review
+After a local model is installed, local summary inference makes no network request. Review
 cited decisions and action items before using them.
 
 ## Data safety and privacy
@@ -304,7 +306,7 @@ these operations. Files and the SQLite index are plaintext; use OS disk
 encryption and protect the user account. Deleting files on an SSD is not
 forensic erasure. There is no telemetry, transcript logging, implicit upload,
 or cloud fallback. Initial setup downloads model files from catalog sources.
-Inference runs on the device.
+Summary inference runs on the device unless you explicitly select an API provider.
 Do not commit or share live recordings, personal commands, settings, model
 files, logs, backups, or the SQLite catalog. Playback is blocked during
 recording so SnipVoice does not capture itself.

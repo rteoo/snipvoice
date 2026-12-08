@@ -165,6 +165,8 @@ export interface SummaryProfile {
 }
 
 export interface SummaryView {
+  summaryProvider?: SummaryProvider;
+  summaryReady?: boolean;
   text: string;
   name: string;
   profiles: SummaryProfile[];
@@ -172,6 +174,16 @@ export interface SummaryView {
   modelReady: boolean;
   canSaveAnswers: boolean;
   hint: string;
+}
+
+export type RemoteSummaryProvider = "openai" | "anthropic" | "gemini" | "openrouter";
+export type SummaryProvider = "local" | RemoteSummaryProvider;
+
+export interface SummaryProviderSettings {
+  provider: SummaryProvider;
+  model: string;
+  keys: Record<RemoteSummaryProvider, boolean>;
+  keyStoreAvailable: boolean;
 }
 
 export interface ChatAnswer {
@@ -333,4 +345,6 @@ export interface VersionView {
   sections: { name: string; text: string }[];
   reviewable: boolean;
   generation: number;
+  summaryProvider?: RemoteSummaryProvider;
+  summaryModel?: string;
 }

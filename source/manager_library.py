@@ -41,6 +41,7 @@ from meeting_text import (
     seconds_until,
 )
 from meeting_titles import safe_filename_stem
+from summary_credentials import SummaryCredentialError, has_key
 
 CANCELLED = -32001
 MAX_FOCUS_CHARS = 600
@@ -220,21 +221,35 @@ class LibraryActions:
         except Exception as exc:
             raise _engine_failure(exc, tr("Não foi possível carregar as versões do resumo")) from exc
         model_ready = bool(self.summary_model_installed(settings.summary_model))
+        provider = settings.summary_provider
+        summary_ready = model_ready
+        if provider != "local":
+            try:
+                summary_ready = bool(settings.summary_api_model and has_key(provider))
+            except SummaryCredentialError:
+                summary_ready = False
         try:
             can_save = self.meetings.qa_mode() == "explicit_save"
         except ValueError:
             can_save = False
         default = next((item.get("id") for item in profiles if item.get("id") == "meeting_notes"),
                        profiles[0].get("id") if profiles else "")
+        if provider != "local":
+            hint = tr("Gerar um resumo envia o texto da transcrição ao provedor escolhido e pode gerar cobranças.")
+        elif text:
+            hint = tr("Resumo salvo. Escolha um formato para gerar outra versão.")
+        else:
+            hint = tr("O resumo é gerado localmente após a transcrição.")
         return {
             "text": text[:65536],
             "name": name,
             "profiles": [self._profile_view(item, language) for item in profiles],
             "profileId": default,
             "modelReady": model_ready,
+            "summaryProvider": provider,
+            "summaryReady": summary_ready,
             "canSaveAnswers": can_save,
-            "hint": (tr("Resumo salvo. Escolha um formato para gerar outra versão.") if text
-                     else tr("O resumo é gerado localmente após a transcrição.")),
+            "hint": hint,
         }
 
     def _transcribed_revision(self, session_id, refusal):
@@ -312,7 +327,7 @@ class LibraryActions:
             else:
                 text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
             sections.append({"name": str(name), "text": str(text)[:MAX_REPORT_REVIEW_CHARS]})
-        return {
+        view = {
             "id": report_id,
             "text": format_summary(merged)[:65536],
             "sections": sections,
@@ -320,6 +335,10 @@ class LibraryActions:
             "reviewable": report_id != "legacy-summary" and bool(sections),
             "generation": reviewed.get("generation", 0) if isinstance(reviewed, dict) else 0,
         }
+        model = report.get("model")
+        if isinstance(model, dict) and model.get("provider"):
+            view.update(summaryProvider=model["provider"], summaryModel=model["id"])
+        return view
 
     def review_section(self, params):
         session_id = _session_id(params)
@@ -512,7 +531,7 @@ class LibraryActions:
         accepted = self._engine_call(
             lambda: self.meetings.transcribe(session_id, settings.profile, settings.language,
                                             settings.summary_model),
-            tr("Não foi possível iniciar o processamento local"),
+            tr("Não foi possível iniciar a transcrição"),
         )
         if not accepted:
             raise RpcFailure(tr("Há uma captura ou outro processamento em andamento. Tente de novo depois."))

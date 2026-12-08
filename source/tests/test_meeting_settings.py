@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from meeting_settings import resolve_meeting_settings, resolve_selection
+from meeting_settings import resolve_meeting_settings, resolve_selection, resolve_summary_route
 from summary_catalog import DEFAULT_SUMMARY_MODEL
 
 
@@ -14,7 +14,23 @@ class MeetingSettingsTests(unittest.TestCase):
         self.assertEqual(settings.microphone.argument(), "default:multimedia")
         self.assertEqual(settings.hotkey, "")
         self.assertEqual(settings.summary_model, DEFAULT_SUMMARY_MODEL)
+        self.assertEqual(settings.summary_provider, "local")
         self.assertNotIn("voice_enabled", settings.payload())
+
+    def test_provider_preferences_round_trip_without_affecting_the_local_model(self):
+        data = {"meeting_summary_provider": "openrouter", "meeting_summary_api_model": " fixture/model:free "}
+        settings = resolve_meeting_settings(data)
+        self.assertEqual(settings.summary_model, DEFAULT_SUMMARY_MODEL)
+        self.assertEqual(resolve_summary_route(data), ("openrouter", "fixture/model:free"))
+        self.assertEqual(resolve_meeting_settings(settings.payload()), settings)
+
+    def test_invalid_api_preferences_fail_closed_at_summary_boundary(self):
+        for data in ({"meeting_summary_provider": "unknown"},
+                     {"meeting_summary_provider": "gemini", "meeting_summary_api_model": "models/../escape"}):
+            with self.subTest(data=data):
+                self.assertEqual(resolve_meeting_settings(data).summary_model, DEFAULT_SUMMARY_MODEL)
+                with self.assertRaises(ValueError):
+                    resolve_summary_route(data)
 
     def test_manual_id_and_role_round_trip(self):
         settings = resolve_meeting_settings({"meeting_sources": "system",

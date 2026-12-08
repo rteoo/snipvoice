@@ -118,6 +118,9 @@ class MeetingStore:
         # leave an unopenable session behind.
         try:
             snapshot = copy.deepcopy(settings)
+            # Summary API preferences are resolved live at generation time.
+            snapshot.pop("meeting_summary_provider", None)
+            snapshot.pop("meeting_summary_api_model", None)
             json.dumps(snapshot, ensure_ascii=False)
         except (TypeError, ValueError) as exc:
             raise ValueError(tr("As configurações da reunião não são válidas.")) from exc
@@ -493,7 +496,7 @@ class MeetingStore:
         return _read()
 
     def save_summary(self, session_id, summary):
-        """Atomically save an injected local summary while preserving prior data."""
+        """Atomically save a summary while preserving prior data."""
         if not isinstance(summary, dict):
             raise ValueError(tr("O resumo da reunião deve ser um objeto."))
         try:

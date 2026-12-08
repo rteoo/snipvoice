@@ -1,4 +1,4 @@
-"""Structured meeting summaries using the in-process llama.cpp runtime."""
+"""Compatibility entry point for structured meeting summaries."""
 
 import json
 import math
@@ -106,7 +106,7 @@ def _generate(runtime, entry, evidence, allowed, budget, cancel_event):
     return _validate(document, allowed, budget, json.dumps(evidence, ensure_ascii=False))
 
 
-def summarize_meeting(store, session_id, model, cancel_event=None):
+def summarize_meeting(store, session_id, model, cancel_event=None, *, provider="local", authorize_request=None):
     # Keep this import surface and function shape stable for existing controller
     # callers and tests.  The deep seam owns evidence, reduction, validation,
     # lifecycle, and the canonical save boundary.
@@ -118,4 +118,5 @@ def summarize_meeting(store, session_id, model, cancel_event=None):
     )
     return intelligence.generate_report(
         session_id, model, profile="general", cancel_event=cancel_event, legacy=True,
+        provider=provider, authorize_request=authorize_request,
     )

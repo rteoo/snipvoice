@@ -56,11 +56,12 @@ export class LibraryView {
   constructor(
     private readonly bridge: Bridge,
     private readonly enginePid: number,
+    openProviderSettings: () => void,
   ) {
     this.summary = new SummaryPanel(bridge, this.messages, enginePid, () => {
       this.showSection("transcript");
       this.detailPane.querySelector<HTMLElement>("#tab-transcript")?.focus();
-    });
+    }, openProviderSettings);
     this.files = new FilesPanel(bridge, this.messages, enginePid, () => void this.deleteSelected(), (id) => void this.transcribe(id));
     this.player = new Player(bridge, this.messages);
     bridge.on<RecordingView>("recording.state", (view) => this.updateRecording(view));

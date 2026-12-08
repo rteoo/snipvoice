@@ -24,6 +24,7 @@ import uuid
 from i18n import N_, tr
 from meeting_store import MeetingStore
 from snippet_utils import write_json_atomic
+from summary_providers import is_valid_model
 
 
 WORKSPACE_SCHEMA_VERSION = 1
@@ -240,6 +241,19 @@ def _valid_id(value, *, reference=False):
     if not isinstance(value, str) or len(value) > MAX_ID_CHARS:
         return False
     return bool((_REFERENCE_RE if reference else _ID_RE).fullmatch(value))
+
+
+def _valid_api_report_model(model, kind):
+    return (kind == "report" and set(model) == {"id", "provider", "runtime"}
+            and model["runtime"] == "https" and is_valid_model(model["provider"], model["id"]))
+
+
+def _legacy_summary_model(summary):
+    if not isinstance(summary, dict) or "provider" not in summary:
+        return {}
+    model = {"id": summary.get("model"), "provider": summary["provider"],
+             "runtime": summary.get("runtime")}
+    return {"model": model} if _valid_api_report_model(model, "report") else {}
 
 
 def _valid_timestamp(value):
@@ -2265,15 +2279,21 @@ class MeetingLibrary:
         if not isinstance(revision_id, str) or revision_id not in revisions:
             raise SchemaError(tr("O relatório referencia uma revisão inexistente."))
         model = envelope.get("model")
-        if not isinstance(model, dict) or set(model) - {"id", "sha256", "runtime", "context_limit"}:
+        if not isinstance(model, dict):
             raise SchemaError(tr("A proveniência do modelo é inválida."))
-        if not _valid_id(model.get("id"), reference=True):
-            raise SchemaError(tr("O modelo do relatório é inválido."))
-        digest = model.get("sha256")
-        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
-            raise SchemaError(tr("O hash do modelo é inválido."))
-        if not isinstance(model.get("runtime"), str) or not model["runtime"]:
-            raise SchemaError(tr("O runtime do relatório é inválido."))
+        if "provider" in model:
+            if not _valid_api_report_model(model, kind):
+                raise SchemaError(tr("A proveniência do modelo é inválida."))
+        else:
+            if set(model) - {"id", "sha256", "runtime", "context_limit"}:
+                raise SchemaError(tr("A proveniência do modelo é inválida."))
+            if not _valid_id(model.get("id"), reference=True):
+                raise SchemaError(tr("O modelo do relatório é inválido."))
+            digest = model.get("sha256")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+                raise SchemaError(tr("O hash do modelo é inválido."))
+            if not isinstance(model.get("runtime"), str) or not model["runtime"]:
+                raise SchemaError(tr("O runtime do relatório é inválido."))
         generated = envelope.get("generated", envelope.get("payload"))
         if not isinstance(generated, dict) or not generated or any(
             key not in REPORT_SECTIONS for key in generated
@@ -2361,6 +2381,7 @@ class MeetingLibrary:
                     "generated": copy.deepcopy(summary),
                     "reviewed_artifact": reviewed_summary or None,
                     "created_at": metadata.get("updated_at") or metadata.get("created_at"),
+                    **_legacy_summary_model(summary),
                 })
         for report in reports:
             value = copy.deepcopy(report)
@@ -2396,7 +2417,7 @@ class MeetingLibrary:
         if isinstance(model, dict):
             result["model"] = {
                 key: model[key]
-                for key in ("id", "sha256", "runtime", "context_limit")
+                for key in ("id", "sha256", "runtime", "context_limit", "provider")
                 if key in model and isinstance(model[key], (str, int, float, bool))
             }
         if reviewed_artifact is not None:
@@ -2435,7 +2456,10 @@ class MeetingLibrary:
         if not isinstance(value.get("transcript_revision"), str):
             raise SchemaError(tr("A revisão do relatório é inválida."))
         model = value.get("model")
-        if not isinstance(model, dict) or not _valid_id(model.get("id"), reference=True):
+        if not isinstance(model, dict) or not (
+            _valid_api_report_model(model, value.get("kind")) if "provider" in model
+            else _valid_id(model.get("id"), reference=True)
+        ):
             raise SchemaError(tr("A proveniência do modelo é inválida."))
         if not _valid_timestamp(value.get("created_at")):
             raise SchemaError(tr("A data do relatório é inválida."))
@@ -2472,6 +2496,7 @@ class MeetingLibrary:
         metadata = self.store.get(session_id, include_events=False)
         has_legacy = bool(metadata.get("summary") or has_reviewed_summary)
         legacy_created = metadata.get("updated_at") or metadata.get("created_at")
+        legacy_model = _legacy_summary_model(metadata.get("summary"))
         del metadata
         structured_limit = requested - 1 if include_legacy and has_legacy else requested
         structured = []
@@ -2515,6 +2540,7 @@ class MeetingLibrary:
                 "session_id": session_id,
                 "created_at": legacy_created,
                 "reviewed": has_reviewed_summary,
+                **legacy_model,
             })
         return (result + structured)[-requested:]
 
