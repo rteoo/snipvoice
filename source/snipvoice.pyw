@@ -196,6 +196,7 @@ def voice_profile_downloading(snapshot, profile, selected_profile):
 def voice_status_presentation(voice):
     """Describe actual controller readiness without probing models or disk."""
     from meeting_gui import hotkey_display
+    from voice_settings import ACTIVATION_HOLD, ACTIVATION_SMART, ACTIVATION_TOGGLE
     snapshot = voice.status_snapshot()
     if not isinstance(snapshot, dict):
         snapshot = {}
@@ -229,10 +230,13 @@ def voice_status_presentation(voice):
         detail = tr("Verifique a conexão e o espaço livre e tente novamente.")
     elif state == "idle" and tone == "success":
         hotkey = hotkey_display(voice.settings.hotkey)
-        if getattr(voice.settings, "activation_mode", "hold") == "hold":
+        mode = getattr(voice.settings, "activation_mode", ACTIVATION_SMART)
+        if mode == ACTIVATION_HOLD:
             detail = tr("Segure {hotkey} para ditar e solte para inserir o texto.", hotkey=hotkey)
-        else:
+        elif mode == ACTIVATION_TOGGLE:
             detail = tr("Pressione {hotkey} para ditar e pressione de novo para inserir o texto.", hotkey=hotkey)
+        else:
+            detail = tr("Toque rápido em {hotkey} para iniciar ou parar. Segure para ditar e solte para inserir o texto.", hotkey=hotkey)
     return f"{label}\n{detail}", tone
 
 
@@ -906,7 +910,8 @@ class Snipvoice:
     def _before_manager_preference(self, operation):
         form = getattr(self, "_manager_voice_form", None)
         view = self._manager_meeting_view
-        if ((form and form["saving"]()) or getattr(view, "_title_save_pending", None) or any(draft["saving"] for draft in
+        if ((form and form["saving"]()) or getattr(view, "_title_save_pending", None)
+                or getattr(view, "_summary_provider_saving", False) is True or any(draft["saving"] for draft in
                 getattr(view, "_settings_drafts", {}).values())):
             self._manager_preference_waiter = operation
             return
@@ -1955,6 +1960,7 @@ class Snipvoice:
 
     def _build_voice_settings_controls(self, parent, owner, models_parent=None, actions_parent=None):
         """Build Ditado controls and, when supplied, the Configurações model inventory."""
+        from meeting_gui import hotkey_display
         from voice_catalog import (
             available_languages,
             default_language_for_profile,
@@ -1963,7 +1969,7 @@ class Snipvoice:
             third_party_notices,
         )
         from voice_hotkey import parse_chord
-        from voice_settings import ACTIVATION_HOLD, ACTIVATION_TOGGLE
+        from voice_settings import ACTIVATION_HOLD, ACTIVATION_MODES, ACTIVATION_SMART, ACTIVATION_TOGGLE
         import voice_models
 
         ui = ui_theme.theme()
@@ -1975,7 +1981,7 @@ class Snipvoice:
         command_hotkey = tk.StringVar(
             master=owner, value=self.voice.settings.command_hotkey
         )
-        activation_mode = tk.StringVar(master=owner, value=ACTIVATION_HOLD)
+        activation_mode = tk.StringVar(master=owner, value=ACTIVATION_SMART)
         form = {"baseline": None, "syncing": False, "saving": False}
         self._manager_voice_tk_vars = [
             selected,
@@ -2218,24 +2224,35 @@ class Snipvoice:
         command_entry.grid(row=2, column=1, sticky="ew", pady=4)
         tk.Label(
             shortcut_frame,
-            text=tr("Selecione o campo e pressione o atalho. Tab avança; Esc sai do campo."),
+            text=tr("Selecione o campo e pressione o atalho. Para o Ctrl direito sozinho, pressione e solte. Tab avança e Esc sai do campo."),
             bg=ui.card,
             fg=ui.text_muted,
             font=ui.font(8),
+            wraplength=wrap,
+            justify="left",
         ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
         tk.Label(shortcut_frame, text=tr("Modo de gravação:"), bg=ui.card, fg=ui.text,
                  font=ui.font(9)).grid(row=4, column=0, sticky="w", padx=(0, 12), pady=(8, 0))
         mode_choices = tk.Frame(shortcut_frame, bg=ui.card)
         mode_choices.grid(row=4, column=1, sticky="w", pady=(8, 0))
-        for label, value in ((tr("Segure para falar"), ACTIVATION_HOLD),
-                              (tr("Iniciar / Parar (mãos livres)"), ACTIVATION_TOGGLE)):
+        for label, value in ((tr("Inteligente"), ACTIVATION_SMART),
+                             (tr("Segure para falar"), ACTIVATION_HOLD),
+                             (tr("Iniciar / Parar (mãos livres)"), ACTIVATION_TOGGLE)):
             tk.Radiobutton(mode_choices, text=label, variable=activation_mode, value=value,
                            font=ui.font(9), **ui.checkbutton_colors(ui.card)).pack(side=tk.LEFT)
-        tk.Label(
+        mode_help = {
+            ACTIVATION_HOLD: tr("Segure o atalho para falar e solte para concluir. Esc cancela."),
+            ACTIVATION_TOGGLE: tr("Pressione o mesmo atalho para iniciar e parar. Esc cancela."),
+            ACTIVATION_SMART: tr("Toque rápido para iniciar ou parar. Segure para falar e solte para concluir. Esc cancela."),
+        }
+        mode_description = tk.Label(
             shortcut_frame,
-            text=tr("Mãos livres: pressione o atalho para iniciar e novamente para parar. Vale para os dois atalhos. Esc cancela."),
+            text=mode_help[ACTIVATION_SMART],
             bg=ui.card, fg=ui.text_muted, font=ui.font(8), wraplength=wrap, justify="left",
-        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        )
+        mode_description.grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        activation_mode.trace_add("write", lambda *_args: mode_description.configure(
+            text=mode_help.get(activation_mode.get(), mode_help[ACTIVATION_SMART])))
         shortcut_error = tk.Label(shortcut_frame, bg=ui.card, fg=ui.danger,
                                   font=ui.caption(), wraplength=wrap, justify="left")
         shortcut_error.grid(row=6, column=0, columnspan=2, sticky="w")
@@ -2251,17 +2268,22 @@ class Snipvoice:
                     raise ValueError("duplicate hotkeys")
                 validate_hotkey_conflicts(candidate)
             except ValueError:
-                shortcut_error.configure(text=tr("Use atalhos diferentes, com modificador e tecla, sem conflito com a gravação."), fg=ui.danger)
+                shortcut_error.configure(text=tr("Use atalhos diferentes, com Ctrl direito ou uma combinação de modificador e tecla, sem conflito com a gravação."), fg=ui.danger)
                 return False
             shortcut_error.configure(text="", fg=ui.text_muted)
             return True
 
         def bind_capture(widget, variable):
-            editing = {"token": None, "ready": False}
+            editing = {"token": None, "ready": False, "right_ctrl_only": False}
+            pressed = set()
+            modifier_masks = ((0x4, "ctrl"), (0x8, "alt"), (0x20000, "alt"), (0x1, "shift"),
+                              (0x40, "cmd" if sys.platform == "darwin" else "win"))
 
             def end_edit(_event=None):
                 token = editing["token"]
                 editing["token"], editing["ready"] = None, False
+                pressed.clear()
+                editing["right_ctrl_only"] = False
                 if token is not None:
                     token.clear()
                     editing_voice.end_hotkey_edit(token)
@@ -2273,38 +2295,56 @@ class Snipvoice:
                 token.set()
                 editing["token"] = token
                 editing["ready"] = editing_voice.begin_hotkey_edit(token) is True
-                shortcut_error.configure(text=tr("Atalhos globais pausados. Pressione o novo atalho.") if editing["ready"] else
+                shortcut_error.configure(text=tr("Atalhos globais pausados. Pressione a combinação ou solte o Ctrl direito sozinho.") if editing["ready"] else
                                          tr("Aguarde o ditado terminar antes de capturar um atalho."),
                                          fg=ui.info if editing["ready"] else ui.warning)
 
             def display(*_args):
-                widget.setvar(widget.cget("textvariable"), " + ".join(
-                    part.capitalize() for part in variable.get().split("+") if part))
+                widget.setvar(widget.cget("textvariable"), hotkey_display(variable.get(), " + "))
+
+            def physical_key(event):
+                # Tk can report the same keycode for left and right Control on Windows.
+                key = event.keysym.lower()
+                return key if key.startswith("control") else event.keycode
 
             def capture(event):
                 key = event.keysym.lower()
+                if key != "control_r":
+                    editing["right_ctrl_only"] = False
                 if key in {"tab", "iso_left_tab"}:
                     return None
                 if key == "escape":
                     widget.tk_focusNext().focus_set()
                     return "break"
+                identity = physical_key(event)
+                modifiers = [name for mask, name in modifier_masks if event.state & mask]
+                if key == "control_r":
+                    if identity not in pressed:
+                        editing["right_ctrl_only"] = editing["ready"] and not pressed and not modifiers
+                    pressed.add(identity)
+                    return "break"
+                pressed.add(identity)
                 if not editing["ready"]:
                     return "break"
                 if key.startswith(("control", "alt", "shift", "meta", "super", "win")):
                     return "break"
-                modifiers = [name for mask, name in ((0x4, "ctrl"), (0x8, "alt"),
-                                                      (0x20000, "alt"), (0x1, "shift"),
-                                                      (0x40, "cmd" if sys.platform == "darwin" else "win"))
-                             if event.state & mask]
                 key = {"return": "enter", "kp_enter": "enter"}.get(key, key)
                 try:
                     variable.set(parse_chord("+".join(dict.fromkeys([*modifiers, key]))).spec)
                 except ValueError:
-                    shortcut_error.configure(text=tr("Pressione um modificador e uma tecla para definir o atalho."), fg=ui.danger)
+                    shortcut_error.configure(text=tr("Pressione e solte o Ctrl direito ou use uma combinação de modificador e tecla."), fg=ui.danger)
                 return "break"
+
+            def release(event):
+                identity = physical_key(event)
+                pressed.discard(identity)
+                if editing["ready"] and editing["right_ctrl_only"] and identity == "control_r":
+                    variable.set("ctrl_r")
+                editing["right_ctrl_only"] = False
 
             variable.trace_add("write", display)
             widget.bind("<KeyPress>", capture)
+            widget.bind("<KeyRelease>", release)
             widget.bind("<FocusIn>", begin_edit, add="+")
             widget.bind("<FocusOut>", end_edit, add="+")
             widget.bind("<Destroy>", end_edit, add="+")
@@ -2350,9 +2390,8 @@ class Snipvoice:
             language.set(voice.settings.language)
             hotkey.set(voice.settings.hotkey)
             command_hotkey.set(voice.settings.command_hotkey)
-            configured_mode = getattr(voice.settings, "activation_mode", ACTIVATION_HOLD)
-            activation_mode.set(configured_mode if configured_mode in (ACTIVATION_HOLD, ACTIVATION_TOGGLE)
-                                else ACTIVATION_HOLD)
+            configured_mode = getattr(voice.settings, "activation_mode", ACTIVATION_SMART)
+            activation_mode.set(configured_mode if configured_mode in ACTIVATION_MODES else ACTIVATION_SMART)
             update_language_options()
             model_display.set(
                 profile_display_labels.get(selected.get(), selected.get())
@@ -2377,7 +2416,7 @@ class Snipvoice:
             except ValueError:
                 messagebox.showerror(
                     tr("Atalho inválido"),
-                    tr("O atalho de ditado precisa de um modificador e uma tecla.\n\n"
+                    tr("Para o atalho de ditado, use o Ctrl direito ou uma combinação de modificador e tecla.\n\n"
                        "Exemplo: ctrl+alt+space"),
                     parent=owner,
                 )
@@ -2387,7 +2426,7 @@ class Snipvoice:
             except ValueError:
                 messagebox.showerror(
                     tr("Atalho inválido"),
-                    tr("O atalho de comando precisa de um modificador e uma tecla.\n\n"
+                    tr("Para o atalho de comando, use o Ctrl direito ou uma combinação de modificador e tecla.\n\n"
                        "Exemplo: ctrl+alt+shift+space"),
                     parent=owner,
                 )

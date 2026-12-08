@@ -18,10 +18,10 @@ import data_relocation
 import voice_models
 from i18n import N_, tr
 from manager_bridge import INVALID_PARAMS, RpcFailure, _text, technical_detail
-from meeting_gui import LANGUAGE_LABELS, PROFILE_LABELS, SUMMARY_LABELS, destination_display, profile_display_label
+from meeting_gui import LANGUAGE_LABELS, PROFILE_LABELS, destination_display, profile_display_label
 from retired_models import Leftovers
 from meeting_settings import FOLLOW_DICTATION, dictation_profile, resolve_meeting_settings, validate_hotkey_conflicts
-from summary_catalog import format_model_size, summary_catalog, summary_catalog_entry
+from summary_catalog import format_model_size, is_known_summary_model, summary_catalog, summary_catalog_entry
 from voice_catalog import available_languages, format_size, selectable_catalog
 
 MAX_DAYS = 36500
@@ -121,7 +121,7 @@ class SettingsActions:
         return {
             "profiles": [{"id": profile, "label": profile_display_label(profile)} for profile in profiles],
             "languages": languages,
-            "summaryModels": [{"id": entry["id"], "label": tr(SUMMARY_LABELS[entry["id"]]),
+            "summaryModels": [{"id": entry["id"], "label": tr(entry["label"]),
                                "installed": installed.get(entry["id"], False)} for entry in summary_catalog()],
             "values": {
                 "profile": settings.profile_setting,
@@ -141,10 +141,9 @@ class SettingsActions:
             raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
         profile = values.get("profile")
         language = values.get("language")
-        summary_model = values.get("summaryModel")
         if profile != FOLLOW_DICTATION and profile not in PROFILE_LABELS:
             raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
-        if language not in LANGUAGE_LABELS or summary_model not in SUMMARY_LABELS:
+        if language not in LANGUAGE_LABELS:
             raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
         hotkey = _text(values, "hotkey", limit=80).lower()
         destination = _text(values, "destination", limit=4096)
@@ -156,9 +155,14 @@ class SettingsActions:
                              code=INVALID_PARAMS)
         payload = {
             "meeting_profile": profile, "meeting_language": language, "meeting_hotkey": hotkey,
-            "meeting_summary_model": summary_model, "meeting_destination": destination,
+            "meeting_destination": destination,
             "meeting_voice_boost": values.get("voiceBoost") is True,
         }
+        if "summaryModel" in values:
+            summary_model = values["summaryModel"]
+            if not isinstance(summary_model, str) or not is_known_summary_model(summary_model):
+                raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
+            payload["meeting_summary_model"] = summary_model
         merged = dict(raw, **payload)
         try:
             validate_hotkey_conflicts(merged)

@@ -193,9 +193,18 @@ class RecordingTests(SettingsTestCase):
             profile=MANY_LANGUAGES, language="en-US", hotkey="Ctrl+Alt+R", destination=self.tmp, voiceBoost=False)})
         self.assertEqual(self.persisted[0]["meeting_hotkey"], "ctrl+alt+r")
         self.assertEqual(self.persisted[0]["meeting_destination"], self.tmp)
+        self.assertEqual(self.persisted[0]["meeting_summary_model"], view["values"]["summaryModel"])
         self.assertIs(self.persisted[0]["meeting_voice_boost"], False)
         self.assertEqual(self.changed, [True])
         self.assertEqual(view["values"]["language"], "en-US")
+
+    def test_saving_without_a_summary_model_preserves_the_saved_selection(self):
+        self.saved["meeting_summary_model"] = "gemma-4-e2b-q4"
+        values = self.values(hotkey="Ctrl+Alt+R")
+        del values["summaryModel"]
+        view = self.actions.save_recording({"values": values})
+        self.assertNotIn("meeting_summary_model", self.persisted[0])
+        self.assertEqual(view["values"]["summaryModel"], "gemma-4-e2b-q4")
 
     def test_a_refused_save_says_so(self):
         self.actions.persist_settings = lambda _payload: False

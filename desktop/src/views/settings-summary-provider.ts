@@ -15,14 +15,16 @@ const STORE_UNAVAILABLE = "O cofre de credenciais não está disponível. Desblo
 
 export class SummaryProviderSettingsCard {
   readonly element = h("section", { class: "card stack-sm settings-summary-provider" });
-  private readonly provider = h("select", { attrs: { id: "summary-provider", "aria-describedby": "summary-provider-disclosure" } });
+  private readonly provider = h("select", { attrs: { id: "summary-provider" } });
+  private readonly localModel = h("select", { attrs: { id: "summary-local-model" } });
+  private readonly localFields = h("div", {}, h("label", { class: "field" }, h("span", { text: tr("Modelo de resumo local") }), this.localModel));
   private readonly model = h("input", { attrs: { type: "text", autocomplete: "off", spellcheck: "false", maxlength: 200 } });
   private readonly key = h("input", { attrs: { type: "password", autocomplete: "off", spellcheck: "false", maxlength: 2560, "aria-describedby": "summary-key-status" } });
   private readonly keyStatus = h("p", { class: "caption", attrs: { id: "summary-key-status" } });
   private readonly downstream = h("p", { class: "caption", text: tr("O OpenRouter pode enviar o texto a outro provedor que execute o modelo escolhido.") });
   private readonly active = h("p", { class: "caption" });
   private readonly status = h("p", { class: "caption", attrs: { role: "status" } });
-  private readonly save = button(tr("Salvar provedor"), () => void this.saveProvider(), "primary");
+  private readonly save = button(tr("Salvar"), () => void this.saveProvider(), "primary");
   private readonly discard = button(tr("Descartar"), () => this.resetDraft(), "quiet");
   private readonly saveKey = button(tr("Salvar chave de API"), () => void this.writeKey());
   private readonly deleteKey = button(tr("Remover chave de API"), () => void this.writeKey(true), "quiet");
@@ -30,6 +32,11 @@ export class SummaryProviderSettingsCard {
   private readonly remoteFields = h(
     "div",
     {},
+    h("p", {
+      class: "caption",
+      attrs: { id: "summary-provider-disclosure" },
+      text: tr("Ao salvar um provedor externo, os resumos automáticos e manuais enviam o texto da transcrição ao serviço escolhido e podem gerar cobranças. Selecione Local e salve para interromper novos envios."),
+    }),
     h("label", { class: "field" }, h("span", { text: tr("Identificador do modelo") }), this.model),
     h("label", { class: "field" }, h("span", { text: tr("Chave de API") }), this.key),
     this.keyStatus,
@@ -50,17 +57,13 @@ export class SummaryProviderSettingsCard {
       this.sync();
     });
     this.model.addEventListener("input", () => this.sync());
+    this.localModel.addEventListener("change", () => this.sync());
     this.key.addEventListener("input", () => this.sync());
     this.element.append(
       h("h2", { text: tr("Geração de resumos") }),
       this.active,
-      h("p", {
-        class: "caption",
-        attrs: { id: "summary-provider-disclosure" },
-        text: tr("Ao salvar um provedor externo, os resumos automáticos e manuais enviam o texto da transcrição ao serviço escolhido e podem gerar cobranças. Selecione Local e salve para interromper novos envios."),
-      }),
       h("div", { class: "field" }, h("label", { text: tr("Provedor de resumo"), attrs: { for: "summary-provider" } }), this.provider),
-      this.remoteFields,
+      this.localFields, this.remoteFields,
       h("div", { class: "btn-row" }, this.discard, this.save, this.retry),
       this.status,
     );
@@ -68,7 +71,8 @@ export class SummaryProviderSettingsCard {
   }
 
   get dirty(): boolean {
-    return !!this.view && (this.provider.value !== this.view.provider || this.model.value.trim() !== this.view.model);
+    return !!this.view && (this.provider.value !== this.view.provider || (this.provider.value === "local"
+      ? this.localModel.value !== this.view.localModel : this.model.value.trim() !== this.view.model));
   }
 
   clearKey(): void {
@@ -85,6 +89,7 @@ export class SummaryProviderSettingsCard {
     if (!this.view) return;
     this.provider.value = this.view.provider;
     this.model.value = this.view.model;
+    this.localModel.value = this.view.localModel;
     this.status.textContent = "";
     this.clearKey();
   }
@@ -96,6 +101,10 @@ export class SummaryProviderSettingsCard {
     const vaultUnavailable = this.view?.keyStoreAvailable === false;
     const disabled = this.busy || !this.view;
     this.remoteFields.hidden = local || !this.view;
+    if (this.remoteFields.hidden) this.provider.removeAttribute("aria-describedby");
+    else this.provider.setAttribute("aria-describedby", "summary-provider-disclosure");
+    this.localFields.hidden = !local || !this.view;
+    this.localModel.disabled = disabled;
     this.downstream.hidden = provider !== "openrouter";
     this.provider.disabled = disabled;
     this.model.disabled = disabled;
@@ -117,7 +126,10 @@ export class SummaryProviderSettingsCard {
     const provider = this.provider.value;
     const model = provider === "local" ? "" : this.model.value.trim();
     this.clearKey();
-    await this.request("summary.saveProvider", { provider, model }, tr("Provedor de resumo salvo."), true);
+    const params: Record<string, unknown> = { provider };
+    if (provider !== "local") params.model = model;
+    else if (this.localModel.value !== this.view?.localModel) params.localModel = this.localModel.value;
+    await this.request("summary.saveProvider", params, tr("Configuração salva"), true);
   }
 
   private async writeKey(remove = false): Promise<void> {
@@ -141,6 +153,9 @@ export class SummaryProviderSettingsCard {
       if (resetDraft) {
         this.provider.value = this.view.provider;
         this.model.value = this.view.model;
+        this.localModel.replaceChildren(...this.view.localModels.map(({ id, label }) =>
+          h("option", { text: label, attrs: { value: id } })));
+        this.localModel.value = this.view.localModel;
       }
       this.status.textContent = receipt;
     } catch (error) {

@@ -2,7 +2,7 @@
 // methods as source/manager_bridge.py with made-up data and stores nothing.
 import type { Transport } from "./bridge";
 import packageInfo from "../package.json" with { type: "json" };
-import type { RemoteSummaryProvider, SessionState, SourceChoices, SourceTestResult, SummaryProviderSettings } from "./types";
+import type { DictationValues, RemoteSummaryProvider, SessionState, SourceChoices, SourceTestResult, SummaryProviderSettings } from "./types";
 
 type Params = Record<string, unknown>;
 
@@ -63,13 +63,15 @@ export class MockTransport implements Transport {
   private readonly summaryProvider: SummaryProviderSettings = {
     provider: "local",
     model: "",
+    localModel: "qwen3.5-2b-q4",
+    localModels: [{ id: "qwen3.5-2b-q4", label: "Equilibrado · Qwen3.5 2B" }, { id: "gemma-4-e4b-q4", label: "Máxima qualidade · Gemma 4 E4B" }],
     keys: { openai: false, anthropic: false, gemini: false, openrouter: false },
     keyStoreAvailable: true,
   };
   private playing: { id: string; start: number; at: number } | null = null;
   private playbackGeneration = 1;
   private playTimer: number | undefined;
-  private dictation = { profile: "balanced", language: "pt-BR", hotkey: "ctrl+alt+space", commandHotkey: "ctrl+alt+shift+space", activationMode: "hold" };
+  private dictation: DictationValues = { profile: "balanced", language: "pt-BR", hotkey: "ctrl+alt+space", commandHotkey: "ctrl+alt+shift+space", activationMode: "smart" };
   private commands = [{ phrase: "meu email", text: "nome@example.com" }, { phrase: "assinatura", text: "Atenciosamente,\nEquipe" }];
   private corrections = [{ source: "snip voice", replacement: "SnipVoice" }];
   private recordingSettings = {
@@ -83,8 +85,7 @@ export class MockTransport implements Transport {
       balanced: [{ id: "auto", label: "Automático" }, { id: "pt-BR", label: "Português (Brasil)" }, { id: "en-US", label: "Inglês (Estados Unidos)" }],
       "whisper-large-v3": [{ id: "auto", label: "Automático" }, { id: "pt-BR", label: "Português (Brasil)" }, { id: "en-US", label: "Inglês (Estados Unidos)" }],
     } as Record<string, { id: string; label: string }[]>,
-    summaryModels: [{ id: "qwen3.5-2b-q4", label: "Equilibrado · Qwen3.5 2B", installed: true }, { id: "gemma-4-e4b-q4", label: "Máxima qualidade · Gemma 4 E4B", installed: false }],
-    values: { profile: "dictation", language: "pt-BR", hotkey: "", summaryModel: "qwen3.5-2b-q4", destination: "", voiceBoost: true },
+    values: { profile: "dictation", language: "pt-BR", hotkey: "", destination: "", voiceBoost: true },
     destinationLabel: "Pasta local padrão (recordings)",
     microphoneEnabled: true,
   };
@@ -306,6 +307,7 @@ export class MockTransport implements Transport {
           if (!model) throw new Error("Informe um identificador de modelo válido.");
           if (!this.summaryProvider.keys[provider]) throw new Error("Salve uma chave de API para este provedor primeiro.");
         }
+        if (provider === "local" && typeof params.localModel === "string") this.summaryProvider.localModel = params.localModel;
         this.summaryProvider.provider = provider;
         this.summaryProvider.model = provider === "local" ? "" : model;
         return this.summaryProvider;
@@ -387,7 +389,7 @@ export class MockTransport implements Transport {
         return { status: "saved", settings: this.handle("dictation.settings", {}) };
       }
       case "dictation.beginShortcutEdit":
-        return { ready: true, message: "Atalhos globais pausados. Pressione o novo atalho." };
+        return { ready: true, message: "Atalhos globais pausados. Pressione a combinação ou solte o Ctrl direito sozinho." };
       case "dictation.endShortcutEdit":
         return { ended: true };
       case "dictation.commands":

@@ -142,6 +142,26 @@ class DictationPresentationTests(unittest.TestCase):
         voice.status_snapshot.return_value = {"state": "unavailable"}
         self.assertIn("Ditado desligado", tx.voice_status_presentation(voice)[0])
 
+    def test_smart_header_describes_tap_and_hold_with_the_localized_right_ctrl_label(self):
+        import i18n
+        self.addCleanup(i18n.set_language, "pt-BR")
+        voice = mock.Mock()
+        voice.settings.hotkey = "ctrl_r"
+        voice.settings.activation_mode = "smart"
+        voice.is_enabled.return_value = True
+        voice.status_snapshot.return_value = {"state": "idle"}
+        for language, expected_label, tap, hold in (
+            ("pt-BR", "Ctrl direito", "Toque rápido", "Segure para ditar"),
+            ("en-US", "Right Ctrl", "Tap", "Hold to dictate"),
+        ):
+            with self.subTest(language=language):
+                i18n.set_language(language)
+                presentation, tone = tx.voice_status_presentation(voice)
+                self.assertIn(f"{tap} ", presentation)
+                self.assertIn(expected_label, presentation)
+                self.assertIn(hold, presentation)
+                self.assertEqual(tone, "success")
+
     def test_history_states_are_translated_and_have_written_tones(self):
         import i18n
         self.addCleanup(i18n.set_language, "pt-BR")
@@ -386,6 +406,26 @@ class ManagerLifecycleTests(unittest.TestCase):
         self.assertEqual(app.settings["language"], "pt-BR")
         for window in (owner, replacement, root):
             window.destroy()
+
+    def test_preference_rebuild_waits_for_queued_summary_save(self):
+        from tests.test_meeting_gui import SettingsPersistenceLogicTests
+
+        owner = self._idle_owner()
+        self.addCleanup(owner.destroy)
+        app = self._resume_app(owner)
+        view = app._manager_meeting_view = SettingsPersistenceLogicTests().summary_view()
+        view.on_forms_settled = app._manager_forms_settled
+        view._save_summary_provider()
+        operation, callback = view._submit.call_args.args[1:3]
+        rebuild = mock.Mock()
+        app._before_manager_preference(rebuild)
+        rebuild.assert_not_called()
+        self.assertEqual(owner.tk.timers, {})
+        callback(operation(), None)
+        rebuild.assert_not_called()
+        owner.tk.run(next(iter(owner.tk.timers)))
+        rebuild.assert_called_once_with()
+        self.assertEqual(view.summary_model.get(), "qwen3.5-4b-q4")
 
     def test_actual_preference_completion_waits_for_later_recording_and_title_save_callbacks(self):
         from tests.test_meeting_gui import SettingsPersistenceLogicTests, Variable
@@ -1360,6 +1400,44 @@ class ManagerGuiSmokeTests(unittest.TestCase):
                 if owner is not None and owner.winfo_exists():
                     owner.destroy()
             self._on_gui(close)
+
+    def test_capture_keeps_right_ctrl_chords_and_binds_clean_right_ctrl_on_release(self):
+        def exercise(root):
+            owner = tk.Toplevel(root)
+            try:
+                owner.geometry("1040x700")
+                frame = tk.Frame(owner)
+                frame.pack(fill=tk.BOTH, expand=True)
+                self.app._create_voice_tab(frame, owner)
+                entry = next(widget for widget in _descendants(frame)
+                             if isinstance(widget, tk.Entry) and widget.get() == "Ctrl + Alt + Space")
+                draft = self.app._manager_voice_tk_vars[2]
+                owner.update()
+                entry.focus_force()
+                owner.update()
+                # Windows Tk encodes Right Ctrl as the shared VK_CONTROL with the Extended flag.
+                right_press = "<Extended-KeyPress-Control_L>" if sys.platform == "win32" else "<KeyPress-Control_R>"
+                right_release = "<Extended-KeyRelease-Control_L>" if sys.platform == "win32" else "<KeyRelease-Control_R>"
+
+                entry.event_generate("<KeyPress-Control_L>")
+                entry.event_generate("<KeyRelease-Control_L>")
+                self.assertEqual(draft.get(), "ctrl+alt+space")
+                entry.event_generate(right_press)
+                self.assertEqual(draft.get(), "ctrl+alt+space")
+                entry.event_generate("<Control-KeyPress-c>")
+                entry.event_generate("<Control-KeyRelease-c>")
+                entry.event_generate(right_release)
+                self.assertEqual(draft.get(), "ctrl+c")
+                entry.event_generate(right_press)
+                self.assertEqual(draft.get(), "ctrl+c")
+                entry.event_generate(right_release)
+                self.assertEqual(draft.get(), "ctrl_r")
+                self.assertEqual(entry.get(), "Ctrl direito")
+            finally:
+                owner.destroy()
+
+        with mock.patch.object(self.app.voice, "begin_hotkey_edit", return_value=True):
+            self._on_gui(exercise)
 
     def test_recent_history_reads_off_tk_once_and_disables_nonretryable_selection(self):
         voice = mock.Mock()

@@ -107,7 +107,7 @@ class SettingsPersistenceLogicTests(unittest.TestCase):
                         whole_meeting_after_days="90", trash_days="30")
         for name, value in defaults.items():
             setattr(view, name, Variable(value))
-        for name in ("profile_display", "language_display", "summary_display", "destination_label"):
+        for name in ("profile_display", "language_display", "destination_label"):
             setattr(view, name, Variable())
         view.language_box = mock.Mock()
         view.profile_box = mock.Mock()
@@ -138,7 +138,7 @@ class SettingsPersistenceLogicTests(unittest.TestCase):
         callback(operation(), None)
         payload = view.persist_settings.call_args.args[0]
         self.assertEqual(set(payload), {"meeting_profile", "meeting_language", "meeting_hotkey",
-                                       "meeting_summary_model", "meeting_destination", "meeting_voice_boost"})
+                                       "meeting_destination", "meeting_voice_boost"})
         self.assertEqual(payload["meeting_profile"], "whisper-large-v3")
         self.assertEqual((view.input_enabled.get(), view.output_enabled.get()), (False, True))
         view._settings_drafts["recording"]["baseline"] = baseline
@@ -230,6 +230,68 @@ class SettingsPersistenceLogicTests(unittest.TestCase):
             view.request_leave_settings(after)
         after.assert_called_once_with()
         self.assertEqual(view.hotkey.get(), "")
+
+    def summary_view(self):
+        view = self.make_view()
+        state = {"provider": "local", "model": "", "localModel": "qwen3.5-2b-q4", "localModels": [
+            {"id": "qwen3.5-2b-q4", "label": "Balanced"},
+            {"id": "qwen3.5-4b-q4", "label": "Quality"},
+        ]}
+        view._summary_provider_state = state
+        view._summary_provider_busy = view._summary_provider_saving = False
+        view._summary_provider_pick = mock.Mock()
+        view._summary_provider_pick.current.return_value = 0
+        view._summary_provider_local_pick = mock.Mock()
+        view._summary_provider_local_pick.current.return_value = 1
+        view._summary_provider_model, view._summary_provider_status = Variable(), Variable()
+        view._summary_provider_key = mock.Mock()
+        view._summary_provider_save = mock.Mock()
+        view._summary_provider_save.cget.return_value = "normal"
+        view._sync_summary_provider_card = mock.Mock()
+        view.summary_provider_actions = mock.Mock()
+        view.summary_provider_actions.settings.return_value = state
+        view.summary_provider_actions.save.return_value = dict(state, localModel="qwen3.5-4b-q4")
+        return view
+
+    def test_summary_draft_restores_by_model_id_after_rebuild_without_reading_the_key(self):
+        view = self.summary_view()
+        drafts = view.capture_settings_drafts()
+        self.assertEqual(drafts["summary"], {"provider": "local", "localModel": "qwen3.5-4b-q4", "model": ""})
+        view._summary_provider_key.get.assert_not_called()
+
+        rebuilt = self.summary_view()
+        rebuilt._summary_provider_state = None
+        rebuilt._restored_settings_drafts = drafts
+        self.assertEqual(rebuilt.capture_settings_drafts()["summary"], drafts["summary"])
+        rebuilt._load_summary_provider()
+        operation, callback = rebuilt._submit.call_args.args[1:3]
+        callback(operation(), None)
+        rebuilt._summary_provider_local_pick.current.assert_called_with(1)
+        rebuilt._summary_provider_key.get.assert_not_called()
+        self.assertEqual(rebuilt.summary_model.get(), "qwen3.5-2b-q4")
+        self.assertTrue(rebuilt._summary_provider_dirty())
+
+    def test_leaving_recording_waits_for_summary_save_and_preserves_failed_draft(self):
+        view = self.summary_view()
+        after = mock.Mock()
+        with mock.patch("meeting_gui.ui_theme.confirm_draft", return_value=None):
+            view.request_leave_settings(after)
+        after.assert_not_called()
+        with mock.patch("meeting_gui.ui_theme.confirm_draft", return_value="save"):
+            view.request_leave_settings(after)
+        self.assertTrue(view._summary_provider_saving)
+        callback = view._submit.call_args.args[2]
+        callback(None, "synthetic persistence failure")
+        after.assert_not_called()
+        self.assertTrue(view._summary_provider_dirty())
+        with mock.patch("meeting_gui.ui_theme.confirm_draft", return_value="save"):
+            view.request_leave_settings(after)
+        operation, callback = view._submit.call_args.args[1:3]
+        after.assert_not_called()
+        callback(operation(), None)
+        after.assert_called_once_with()
+        self.assertFalse(view._summary_provider_saving)
+        self.assertEqual(view.summary_model.get(), "qwen3.5-4b-q4")
 
     def title_view(self):
         view = self.make_view()
@@ -661,17 +723,35 @@ class MeetingGuiLogicTests(unittest.TestCase):
             self.assertTrue(entry["purpose"].startswith(PROFILE_LABELS[entry["profile"]]),
                             entry["profile"])
 
-    def test_summary_selector_maps_translated_labels_back_to_model_ids(self):
-        import i18n
+    def test_summary_selector_uses_catalog_ids_from_the_current_choice(self):
         view = MeetingWindow.__new__(MeetingWindow)
-        view.summary_model = Variable("qwen3.5-2b-q4")
-        view.summary_display = Variable("High quality · Qwen3.5 4B")
-        i18n.set_language("en-US")
-        try:
-            view._summary_display_changed()
-        finally:
-            i18n.set_language(i18n.DEFAULT_LANGUAGE)
-        self.assertEqual(view.summary_model.get(), "qwen3.5-4b-q4")
+        view._summary_provider_local_pick = mock.Mock()
+        view._summary_provider_local_pick.current.return_value = 1
+        view._summary_provider_state = {"localModels": [
+            {"id": "qwen3.5-2b-q4", "label": "Balanced · Qwen3.5 2B"},
+            {"id": "qwen3.5-4b-q4", "label": "High quality · Qwen3.5 4B"},
+        ]}
+        self.assertEqual(view._picked_local_summary_model(), "qwen3.5-4b-q4")
+
+    def test_summary_save_sends_only_the_selected_provider_fields(self):
+        view = MeetingWindow.__new__(MeetingWindow)
+        view.summary_provider_actions = mock.Mock()
+        view._request_summary_provider = mock.Mock()
+        view._summary_provider_key = mock.Mock()
+        view._summary_provider_model = Variable(" example/meeting-model ")
+        view._summary_provider_state = {"localModel": "qwen3.5-2b-q4"}
+        view._picked_summary_provider = mock.Mock()
+        view._picked_local_summary_model = mock.Mock()
+        for provider, local_model, expected in (
+            ("local", "qwen3.5-2b-q4", {"provider": "local"}),
+            ("local", "qwen3.5-4b-q4", {"provider": "local", "localModel": "qwen3.5-4b-q4"}),
+            ("openrouter", "qwen3.5-4b-q4", {"provider": "openrouter", "model": "example/meeting-model"}),
+        ):
+            with self.subTest(expected=expected):
+                view._picked_summary_provider.return_value = provider
+                view._picked_local_summary_model.return_value = local_model
+                view._save_summary_provider()
+                self.assertEqual(view._request_summary_provider.call_args.args[1], expected)
 
     def test_appearance_save_persists_then_requests_a_safe_rebuild(self):
         view = MeetingWindow.__new__(MeetingWindow)
@@ -1902,7 +1982,7 @@ class MeetingGuiLogicTests(unittest.TestCase):
         view.endpoint_vars = {track: Variable("old default") for track in ("microphone", "system")}
         view.endpoint_boxes = {track: mock.Mock() for track in ("microphone", "system")}
         for name in ("profile", "language", "profile_display", "language_display", "hotkey",
-                     "summary_model", "summary_display", "destination", "destination_label"):
+                     "summary_model", "destination", "destination_label"):
             setattr(view, name, Variable())
         view.shortcut_hint = mock.Mock()
         view.input_enabled, view.output_enabled = Variable(True), Variable(True)
@@ -4241,10 +4321,25 @@ class MeetingWindowSmokeTests(unittest.TestCase):
             self._drain(view)
             self.assertEqual(view._summary_provider_active.get(), "Provedor ativo: Local")
             self.assertFalse(view._summary_provider_remote.winfo_ismapped())
+            self.assertTrue(view._summary_provider_local.winfo_ismapped())
+            self.assertNotIn("summary_model", view.recording_validation_fields)
+
+            local_pick = view._summary_provider_local_pick
+            local_pick.current(1)
+            local_pick.event_generate("<<ComboboxSelected>>")
+            selected_local_model = view._picked_local_summary_model()
+            self.assertNotEqual(view.summary_model.get(), selected_local_model)
+            view._summary_provider_save.invoke()
+            self._drain(view)
+            self.assertEqual(view.summary_model.get(), selected_local_model)
+            self.assertEqual(saved_settings["meeting_summary_model"], selected_local_model)
 
             picker = view._summary_provider_pick
             picker.set("OpenRouter")
             picker.event_generate("<<ComboboxSelected>>")
+            self.root.update()
+            self.assertTrue(view._summary_provider_remote.winfo_ismapped())
+            self.assertFalse(view._summary_provider_local.winfo_ismapped())
             view._summary_provider_model.set("example/meeting-model")
             key = view._summary_provider_key
             self.assertEqual(key.cget("show"), "*")
@@ -4262,7 +4357,8 @@ class MeetingWindowSmokeTests(unittest.TestCase):
             self._drain(view)
             self.assertEqual(
                 saved_settings,
-                {"meeting_summary_provider": "openrouter", "meeting_summary_api_model": "example/meeting-model"},
+                {"meeting_summary_provider": "openrouter", "meeting_summary_api_model": "example/meeting-model",
+                 "meeting_summary_model": selected_local_model},
             )
             key.insert(0, "fixture-unsaved-key")
             view.settings_sections.select("general")
@@ -4281,6 +4377,8 @@ class MeetingWindowSmokeTests(unittest.TestCase):
             self._drain(view)
             self.assertEqual(view._summary_provider_active.get(), "Provedor ativo: Local")
             self.assertFalse(view._summary_provider_remote.winfo_ismapped())
+            self.assertTrue(view._summary_provider_local.winfo_ismapped())
+            self.assertEqual(view._picked_local_summary_model(), selected_local_model)
 
 
     def _library_view(self, geometry="1120x820", **options):

@@ -169,7 +169,13 @@ def resolve_meeting_settings(value):
     hotkey = data.get("meeting_hotkey", "")
     if not isinstance(hotkey, str):
         raise ValueError(tr("O atalho de gravação é inválido."))
-    hotkey = parse_chord(hotkey).spec if hotkey.strip() else ""
+    if hotkey.strip():
+        chord = parse_chord(hotkey)
+        if not chord.modifiers:
+            raise ValueError(tr("O atalho de gravação é inválido."))
+        hotkey = chord.spec
+    else:
+        hotkey = ""
     stored_profile = data.get("meeting_profile", FOLLOW_DICTATION)
     if stored_profile in RETIRED_PROFILES:
         stored_profile = FOLLOW_DICTATION
