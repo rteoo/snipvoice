@@ -2,12 +2,14 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from voice_history import (
+    STATUS_CANCELLED,
     STATUS_COMPLETED,
     STATUS_INTERRUPTED,
     STATUS_PENDING,
@@ -151,6 +153,31 @@ class VoiceHistoryTests(unittest.TestCase):
         entry = recovered.get(recording.record_id)
         self.assertEqual(entry["status"], STATUS_INTERRUPTED)
         self.assertTrue(recovered.is_retryable(recording.record_id))
+
+    def test_startup_does_not_recover_rejected_audio_when_unlink_fails(self):
+        recording = self._recording()
+        recording.write_chunk([0.25])
+        with mock.patch("voice_history.os.unlink", side_effect=PermissionError("synthetic sharing denial")):
+            with self.assertRaises(PermissionError):
+                recording.discard()
+
+        reopened = VoiceHistoryStore(self.root)
+        self.assertEqual(reopened.get(recording.record_id)["status"], STATUS_CANCELLED)
+        self.assertEqual(reopened.load_samples(recording.record_id), [0.25])
+        self.assertFalse(reopened.is_retryable(recording.record_id))
+        self.assertEqual(reopened.prune(now=time.time() + 31 * 86400), [recording.record_id])
+
+    def test_discard_preserves_unknown_files(self):
+        recording = self._recording()
+        temp_metadata = self.store._metadata_path(recording.record_id) + ".tmp"
+        with open(temp_metadata, "w", encoding="utf-8") as handle:
+            handle.write("unknown file")
+
+        with self.assertRaises(OSError):
+            recording.discard()
+
+        with open(temp_metadata, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "unknown file")
 
     def test_empty_failed_recording_is_not_retryable(self):
         recording = self._recording()

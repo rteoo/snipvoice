@@ -3510,7 +3510,7 @@ class MeetingWindow:
             drafts["summary"] = {"provider": self._picked_summary_provider(),
                                  "localModel": self._picked_local_summary_model(),
                                  "model": self._summary_provider_model.get()}
-        elif "summary" in self._restored_settings_drafts:
+        elif "summary" in getattr(self, "_restored_settings_drafts", {}):
             drafts["summary"] = copy.deepcopy(self._restored_settings_drafts["summary"])
         return drafts
 

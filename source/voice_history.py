@@ -170,26 +170,39 @@ class VoiceHistoryStore:
 
     def _discard_recording(self, record_id):
         with self._lock:
+            if self._entry_files_for_removal(record_id) is None:
+                raise OSError("Could not discard the tentative voice recording")
             entry = self.get(record_id)
-            if entry is None or entry.get("status") != STATUS_RECORDING or not self._remove_entry_files(record_id):
+            if entry is None or entry.get("status") != STATUS_RECORDING:
+                raise OSError("Could not discard the tentative voice recording")
+            # Recovery must never offer rejected audio if unlink is interrupted.
+            entry.update(status=STATUS_CANCELLED, updated_at=_timestamp())
+            self._write_metadata(record_id, entry)
+            if not self._remove_entry_files(record_id):
                 raise OSError("Could not discard the tentative voice recording")
 
-    def _remove_entry_files(self, record_id):
+    def _entry_files_for_removal(self, record_id):
         item_dir = self._item_dir(record_id)
         # Resolve junctions as well as symlinks before any deletion.
         expected = os.path.join(os.path.realpath(self.root_dir), record_id)
         if os.path.normcase(os.path.realpath(item_dir)) != os.path.normcase(expected):
-            return False
+            return None
         names = set(os.listdir(item_dir))
         if not names <= {METADATA_NAME, AUDIO_NAME}:
-            return False
+            return None
         paths = [os.path.join(item_dir, name) for name in (AUDIO_NAME, METADATA_NAME) if name in names]
         if any(os.path.islink(path) or not os.path.isfile(path) for path in paths):
+            return None
+        return paths
+
+    def _remove_entry_files(self, record_id):
+        paths = self._entry_files_for_removal(record_id)
+        if paths is None:
             return False
         # No recursive deletion: only this store's known files.
         for path in paths:
             os.unlink(path)
-        os.rmdir(item_dir)
+        os.rmdir(self._item_dir(record_id))
         return True
 
     def begin(self, mode, provider, profile, language, target_kind):
