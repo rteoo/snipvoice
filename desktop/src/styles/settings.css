@@ -4,6 +4,7 @@
 .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .settings-grid > .save-slot,
 .settings-grid > .settings-summary-provider,
+.settings-grid > .summary-formats,
 .settings-general > :last-child,
 .settings-dictation > .settings-wide,
 .settings-privacy > .settings-trash { grid-column: 1 / -1; }
@@ -46,3 +47,14 @@
   .settings-dictation > section:nth-child(2) { grid-column: 2; grid-row: 1 / span 2; }
   .settings-dictation > .settings-wide { grid-column: 1; }
 }
+
+/* Summary formats: one row per format, its switch and icon actions on the right. */
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--native-space-2); }
+.format-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.format-row { display: flex; align-items: center; gap: var(--native-space-2); padding: 8px 0; border-top: 1px solid var(--native-line); }
+.format-row:first-child { border-top: 0; }
+.format-name { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.format-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.format-row.is-off .format-name > span { color: var(--native-muted); }
+.format-row .switch { min-height: 32px; }
+.format-actions { display: flex; gap: 2px; }

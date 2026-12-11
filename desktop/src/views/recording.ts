@@ -1,6 +1,6 @@
 // Gravação: check sources, record, and read the recorder's state.
 import { RpcError, type Bridge } from "../bridge";
-import { button, h, replace } from "../dom";
+import { button, h, iconButton, ICONS, replace, setIcon } from "../dom";
 import { tr } from "../i18n";
 import type { Destination, Device, EndpointSelection, RecordingView, SourceChoice, SourceChoices, SourceTestResult, StartResult, TrackView } from "../types";
 import { confirmDialog, MessageSlot, pageHeader, toneClass, toneText } from "../ui";
@@ -102,7 +102,7 @@ export class RecordingPage {
   private readonly startButton = button(tr("Iniciar gravação"), () => void this.start(), "primary");
   private readonly chord = h("span", { class: "kbd" });
   private readonly stopButton = button(tr("Parar e salvar"), () => void this.command("recording.stop", tr("Não foi possível parar a gravação")), "primary");
-  private readonly pauseButton = button(tr("Pausar"), () => void this.command(this.view?.paused ? "recording.resume" : "recording.pause", tr("Não foi possível pausar a gravação")));
+  private readonly pauseButton = iconButton(tr("Pausar"), ICONS.pause, () => void this.command(this.view?.paused ? "recording.resume" : "recording.pause", tr("Não foi possível pausar a gravação")), "neutral");
   private readonly interruptButton = button(tr("Interromper e gravar"), () => void this.interruptAndRecord());
   private readonly blocked = h("p", { class: "caption" });
   private readonly lostSlot = h("div");
@@ -135,7 +135,7 @@ export class RecordingPage {
         h("label", { class: "field", attrs: { for: "recording-title" } }, h("span", { text: tr("Título da gravação") }), this.title),
         this.sourceScope,
         this.sourceRows,
-        h("div", { class: "btn-row" }, this.previewButton, button(tr("Atualizar dispositivos"), () => void this.refreshSources(), "quiet")),
+        h("div", { class: "btn-row" }, this.previewButton, iconButton(tr("Atualizar dispositivos"), ICONS.refresh, () => void this.refreshSources())),
         this.previewStatus),
     );
     this.element = h(
@@ -432,7 +432,10 @@ export class RecordingPage {
     this.chord.textContent = view?.hotkey ?? "";
     this.stopButton.hidden = !view?.canStop;
     this.pauseButton.hidden = !view?.canStop || !view.canPause;
-    this.pauseButton.textContent = view?.paused ? tr("Retomar") : tr("Pausar");
+    if (String(Boolean(view?.paused)) !== this.pauseButton.dataset.paused) {
+      this.pauseButton.dataset.paused = String(Boolean(view?.paused));
+      setIcon(this.pauseButton, view?.paused ? ICONS.record : ICONS.pause, view?.paused ? tr("Retomar") : tr("Pausar"));
+    }
     this.interruptButton.hidden = !view?.canInterrupt || Boolean(view?.canStop);
     const reason = !this.choices && this.initialization ? tr("Carregando as configurações de gravação…")
       : view && !view.capturing && !view.canStart ? view.hold || (view.startBlocker ? tr("Aguardando {job}.", { job: view.startBlocker }) : "") : "";
@@ -532,9 +535,18 @@ export class RecordingPage {
       const step = canvas.width / Math.max(points.length, 360);
       context.fillStyle = colors[track].trim();
       points.forEach((value, i) => {
-        const height = Math.max(1 * ratio, Math.min(1, value) * (lane - 8 * ratio));
+        const height = Math.max(1 * ratio, decibelScale(value) * (lane - 8 * ratio));
         context.fillRect(i * step, middle - height / 2, Math.max(1, step - ratio), height);
       });
     });
   }
+}
+
+/**
+ * The meters' -60 dB to 0 dB scale (meeting_gui.meter_value). A linear amplitude would
+ * draw a -30 dBFS microphone as a flat line beside louder system audio.
+ */
+function decibelScale(amplitude: number): number {
+  if (!(amplitude > 0)) return 0;
+  return Math.max(0, Math.min(1, 1 + Math.log10(Math.min(1, amplitude)) / 3));
 }

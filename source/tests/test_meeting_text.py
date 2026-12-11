@@ -27,6 +27,29 @@ class MeetingTextTests(unittest.TestCase):
         result = format_transcript(segments)
         self.assertEqual(result, "Primeiro ponto.\n\nSegundo\n\nponto.")
 
+    def test_readable_speakers_label_each_change_of_source(self):
+        segments = [
+            {"track": "microphone", "start": 0, "end": 1, "text": "Oi."},
+            {"track": "microphone", "start": 9, "end": 10, "text": "Tudo bem?"},
+            {"track": "system", "start": 11, "end": 12, "text": "Tudo."},
+            {"track": "microphone", "start": 13, "end": 14, "text": "Certo."},
+            {"track": "final", "start": 15, "end": 16, "text": "Importado."},
+            {"track": "microphone", "start": 17, "end": 18, "text": "Voltei."},
+        ]
+        self.assertEqual(
+            format_transcript(segments, speakers=True),
+            "Microfone: Oi.\n\nTudo bem?\n\nÁudio do sistema: Tudo.\n\nMicrofone: Certo.\n\nImportado."
+            "\n\nMicrofone: Voltei.",
+        )
+        self.assertNotIn("Microfone", format_transcript(segments))
+
+    def test_timestamped_speakers_can_be_left_out(self):
+        segments = [{"track": "microphone", "start": 62, "end": 63, "text": "Oi."}]
+        self.assertEqual(format_transcript(segments, TIMESTAMPED), "00:01:02 Microfone: Oi.")
+        self.assertEqual(format_transcript(segments, TIMESTAMPED, speakers=False), "00:01:02: Oi.")
+        with self.assertRaises(ValueError):
+            format_transcript(segments, speakers="yes")
+
     def test_empty_text_is_ignored_without_affecting_order(self):
         segments = [{"text": ""}, {"text": "  "}, {"text": "A"}, {"text": "B"}]
         self.assertEqual(format_transcript(segments), "A B")

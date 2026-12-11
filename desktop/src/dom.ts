@@ -36,6 +36,31 @@ export function button(text: string, onClick: () => void, variant: "primary" | "
   return h("button", { class: variant === "neutral" ? "btn" : `btn ${variant}`, text, attrs: { type: "button" }, on: { click: () => onClick() } });
 }
 
+/**
+ * A square button that shows only a glyph; its label stays the accessible name and
+ * the hover tooltip. `setIcon` swaps glyph and label on the same element, so focus stays.
+ */
+export function iconButton(label: string, paths: readonly string[], onClick: () => void, variant: "primary" | "neutral" | "quiet" = "quiet"): HTMLButtonElement {
+  const control = button("", onClick, variant);
+  control.classList.add("icon-btn");
+  setIcon(control, paths, label);
+  return control;
+}
+
+export function setIcon(control: HTMLButtonElement, paths: readonly string[], label: string): void {
+  control.replaceChildren(icon(paths));
+  control.setAttribute("aria-label", label);
+  control.title = label;
+}
+
+/** Briefly confirms a copy on the button that did it. */
+export function flashCopied(control: HTMLButtonElement, label: string): void {
+  setIcon(control, ICONS.check, label);
+  window.setTimeout(() => {
+    if (control.isConnected) setIcon(control, ICONS.copy, label);
+  }, 1200);
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** Manager pictograms on the Teô 20px grid at 1.75 stroke weight. */
@@ -64,6 +89,19 @@ export const ICONS = {
     "M10 7.25a2.75 2.75 0 1 0 0 5.5a2.75 2.75 0 1 0 0-5.5Z",
     "M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4",
   ],
+  play: ["M7 4.75v10.5l8.25-5.25Z"],
+  pause: ["M7.25 5v10", "M12.75 5v10"],
+  copy: ["M7.25 7.25h8.25v9.25H7.25Z", "M4.5 12.75V3.5h8.25"],
+  check: ["M4.75 10.5l3.5 3.5l7-7.5"],
+  // A wand with a spark: generation by the summary model.
+  ai: ["M3.5 16.5l8.5-8.5", "M10.5 6.5l3 3", "M15 2.5v3.5", "M13.25 4.25h3.5", "M16.5 10.5v2", "M15.5 11.5h2", "M7 2.75v2", "M6 3.75h2"],
+  rename: ["M12.75 4.25l3 3L7.5 15.5h-3v-3Z", "M11 6l3 3"],
+  import: ["M10 3v9", "M6.5 8.75L10 12.25l3.5-3.5", "M3.5 13.5v3h13v-3"],
+  trash: ["M3.5 5.5h13", "M8 5.5V3.5h4v2", "M5.25 5.5l.9 11h7.7l.9-11"],
+  refresh: ["M16 10a6 6 0 1 1-1.76-4.24", "M16 3.75v3.5h-3.5"],
+  previous: ["M12 4.5L6.5 10l5.5 5.5"],
+  next: ["M8 4.5l5.5 5.5L8 15.5"],
+  close: ["M5.5 5.5l9 9", "M14.5 5.5l-9 9"],
 } as const;
 
 const CIRCLE = "M10 2.75a7.25 7.25 0 1 0 0 14.5a7.25 7.25 0 1 0 0-14.5Z";

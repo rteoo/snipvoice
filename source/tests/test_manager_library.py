@@ -112,8 +112,9 @@ class FakeLibrary:
         self.calls.append(("export", session_id, path, format))
         return path
 
-    def export_transcript(self, session_id, path, *, style="full_text", revision=None):
-        self.calls.append(("export_transcript", session_id, path, style))
+    def export_transcript(self, session_id, path, *, style="full_text", revision=None, speakers=None):
+        self.calls.append(("export_transcript", session_id, path, style)
+                          + (() if speakers is None else (speakers,)))
         return path
 
     def export_final_audio(self, session_id, path):
@@ -331,6 +332,21 @@ class FileTests(unittest.TestCase):
                 self.assertEqual(library.calls, [
                     ("export_transcript", "s1", "transcript" + suffix, "timestamped"),
                 ])
+
+    def test_speaker_labels_are_passed_to_the_export(self):
+        for value in (True, False):
+            with self.subTest(value=value):
+                actions, library, _dialogs = make_actions(path="transcript.txt")
+                actions.export_text({"id": "s1", "format": "text", "includeSpeakers": value})
+                self.assertEqual(library.calls, [("export_transcript", "s1", "transcript.txt", "full_text", value)])
+
+    def test_speaker_option_must_be_a_boolean(self):
+        for value in ("true", 1, [], {}):
+            actions, library, dialogs = make_actions(path="transcript.txt")
+            with self.subTest(value=value), self.assertRaises(RpcFailure):
+                actions.export_text({"id": "s1", "format": "text", "includeSpeakers": value})
+            self.assertEqual(library.calls, [])
+            self.assertEqual(dialogs, [])
 
     def test_timestamp_option_must_be_a_boolean(self):
         for value in ("false", 0, None, [], {}):

@@ -691,9 +691,13 @@ class ManagerApi:
         revision = params.get("revision")
         if revision is not None and not isinstance(revision, (str, int)):
             raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
+        # Omitted keeps each style's default: timestamped lines name their source.
+        speakers = params.get("speakers")
+        if not isinstance(speakers, (bool, type(None))):
+            raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
         if revision is None:
             return {"text": "", "truncated": False, "empty": True}
-        preview = self.meetings.get_transcript_preview(session_id, revision, style) or {}
+        preview = self.meetings.get_transcript_preview(session_id, revision, style, speakers=speakers) or {}
         text = str(preview.get("text") or "")
         return {"text": text, "truncated": bool(preview.get("truncated")), "empty": not text.strip()}
 

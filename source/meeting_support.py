@@ -1418,11 +1418,12 @@ class MeetingController:
         limit = min(limit, TRANSCRIPT_LIMIT)
         return list(itertools.islice(self.library.get_transcript(session_id, revision), offset, offset + limit))
 
-    def get_transcript_preview(self, session_id, revision=None, style="full_text", max_chars=None):
+    def get_transcript_preview(self, session_id, revision=None, style="full_text", max_chars=None,
+                               speakers=None):
         """Return a formatted transcript preview without changing canonical data."""
         from meeting_text import transcript_preview
 
-        options = {"style": style}
+        options = {"style": style, "speakers": speakers}
         if max_chars is not None:
             options["max_chars"] = max_chars
         return transcript_preview(self.library.get_transcript(session_id, revision), **options)
@@ -1881,13 +1882,14 @@ class MeetingController:
             session_id, path, format, cancel_event=self._cancel,
         ), session_id=session_id, kind="export")
 
-    def export_transcript(self, session_id, path, *, style="full_text", revision=None):
+    def export_transcript(self, session_id, path, *, style="full_text", revision=None,
+                          speakers=None):
         """Export one complete formatted transcript through the file worker."""
         def operation():
             from meeting_files import export_transcript
             return export_transcript(
                 self.store, session_id, path, style=style, revision=revision,
-                cancel_event=self._cancel,
+                speakers=speakers, cancel_event=self._cancel,
             )
         return self._file_work(operation, session_id=session_id, kind="export")
 

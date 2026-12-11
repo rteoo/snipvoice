@@ -1,6 +1,6 @@
 // Ditado: the controller's actual readiness and the last five dictations.
 import type { Bridge } from "../bridge";
-import { button, h, replace } from "../dom";
+import { button, h, iconButton, ICONS, replace } from "../dom";
 import { tr } from "../i18n";
 import type { HistoryRow, VoiceToggleResult, VoiceView } from "../types";
 import { confirmDialog, MessageSlot, pageHeader, toneClass, toneText } from "../ui";
@@ -180,9 +180,9 @@ export class VoicePage {
     const row = this.rows.find((item) => item.id === this.selected);
     const retry = button(tr("Tentar novamente"), () => void this.rowAction("voice.retry", row));
     retry.disabled = !row?.retryable;
-    const copy = button(tr("Copiar transcrição"), () => void this.rowAction("voice.copy", row));
+    const copy = iconButton(tr("Copiar transcrição"), ICONS.copy, () => void this.rowAction("voice.copy", row), "neutral");
     copy.disabled = !row?.copyable;
-    replace(this.actions, retry, copy, button(tr("Atualizar"), () => void this.refreshHistory(), "quiet"));
+    replace(this.actions, retry, copy, iconButton(tr("Atualizar"), ICONS.refresh, () => void this.refreshHistory()));
   }
 
   private async rowAction(method: "voice.retry" | "voice.copy", row: HistoryRow | undefined): Promise<void> {

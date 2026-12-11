@@ -826,7 +826,7 @@ def export_meeting(store, session_id, path, format="markdown", cancel_event=None
 
 
 def export_transcript(store, session_id, path, *, style="full_text", revision=None,
-                      cancel_event=None):
+                      speakers=None, cancel_event=None):
     """Export the complete selected revision in the chosen presentation format."""
     from meeting_text import iter_transcript_text
 
@@ -843,7 +843,8 @@ def export_transcript(store, session_id, path, *, style="full_text", revision=No
         inside_library = False
     if inside_library:
         raise ValueError(tr("Escolha uma pasta fora da biblioteca para preservar os arquivos originais."))
-    paragraphs = iter_transcript_text(store.get_transcript(session_id, revision), style)
+    paragraphs = iter_transcript_text(store.get_transcript(session_id, revision), style,
+                                      speakers=speakers)
     first_paragraph = next(paragraphs, None)
     if first_paragraph is None:
         raise ValueError(tr("Esta gravação ainda não tem transcrição."))

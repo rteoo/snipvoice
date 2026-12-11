@@ -1,7 +1,7 @@
 // Playback of a recording's saved final audio. The engine plays it; its
 // progress arrives with every recording.state push.
 import type { Bridge } from "../bridge";
-import { button, h, replace } from "../dom";
+import { h, iconButton, ICONS, replace, setIcon } from "../dom";
 import { tr } from "../i18n";
 import type { RecordingView, SessionDetail } from "../types";
 import type { MessageSlot } from "../ui";
@@ -22,7 +22,7 @@ export class Player {
   private blocked = "";
   private dragging = false;
   private failedGeneration = -1;
-  private readonly toggle = button(tr("Reproduzir"), () => void this.togglePlayback(), "primary");
+  private readonly toggle = iconButton(tr("Reproduzir"), ICONS.play, () => void this.togglePlayback(), "primary");
   private readonly slider = h("input", { attrs: { type: "range", min: 0, step: 1, "aria-label": tr("Posição do áudio") } });
   private readonly time = h("span", { class: "caption num" });
   private readonly status = h("p", { class: "caption", attrs: { role: "status" } });
@@ -94,7 +94,10 @@ export class Player {
     const detail = this.detail;
     if (!detail) return;
     const playing = this.playing;
-    this.toggle.textContent = playing ? tr("Parar") : tr("Reproduzir");
+    if (playing !== (this.toggle.dataset.playing === "true")) {
+      this.toggle.dataset.playing = String(playing);
+      setIcon(this.toggle, playing ? ICONS.pause : ICONS.play, playing ? tr("Pausar") : tr("Reproduzir"));
+    }
     this.toggle.disabled = !detail.playable || (!playing && !!this.blocked);
     this.slider.disabled = !detail.playable || !!this.blocked;
     const position = playing ? (this.playback?.position ?? 0) : Number(this.slider.value);
@@ -106,9 +109,11 @@ export class Player {
 
   private async togglePlayback(): Promise<void> {
     if (this.playing) {
+      // Stopping bumps the engine's playback generation, so its push is not an "end"
+      // and the slider keeps its place: Play resumes from there.
       try {
         await this.bridge.call("library.stopPlayback");
-        this.status.textContent = tr("Reprodução parada.");
+        this.status.textContent = tr("Reprodução pausada.");
       } catch (error) {
         this.messages.fail(tr("Não foi possível concluir a ação."), "", { error });
       }
