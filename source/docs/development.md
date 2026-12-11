@@ -1,6 +1,6 @@
 # Development
 
-SnipVoice source targets `v1.5.1` on the stable channel.
+SnipVoice source targets `v1.6.0` on the stable channel.
 Runtime dependencies and native voice dependencies remain in separate manifests.
 Use an existing interpreter; do not implicitly update host tooling or packages.
 

@@ -1,5 +1,5 @@
 """Snipvoice - local push-to-talk dictation for Windows and macOS.
-Version: 1.5.1
+Version: 1.6.0
 Channel: stable
 
 Recording is explicit and local. Audio and transcripts are kept in recoverable
@@ -112,7 +112,7 @@ from manager_summary_providers import SummaryProviderActions
 from meeting_support import CAPTURE_STATES, MeetingController, start_blocker
 from meeting_settings import resolve_meeting_settings, validate_hotkey_conflicts
 
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.6.0"
 RELEASE_CHANNEL = "stable"
 BETA_NUMBER = 5
 APP_DISPLAY_NAME = f"SnipVoice v{APP_VERSION}"

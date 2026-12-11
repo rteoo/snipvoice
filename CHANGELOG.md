@@ -1,6 +1,13 @@
 # Changelog
 
-## 1.5.1 - Release candidate
+## 1.6.0 - Release candidate
+
+- Library transcripts mark where the speaker source changes, as Microfone or Áudio do sistema, and copying keeps those labels. Text exports can include them too, with a new option that is on by default.
+- The live recording waveform uses the same decibel scale as the level meters, so a quiet microphone is no longer drawn as a flat line beside louder system audio.
+- The Summary tab is now a single row: format, optional focus, generate and copy. Summary formats are created, duplicated, edited, switched off and deleted in Recording settings. The saved-versions panel is gone from the new manager; the classic manager still has it.
+- Common actions in the Library, Recording, Dictation and Trash use icon buttons with tooltips. Pausing playback keeps your place instead of returning to the start.
+
+## 1.5.1 - 2026-12-08
 
 - Smart dictation lets you hold the shortcut and release to transcribe, or tap once to dictate hands-free and tap again to finish. Smart is the default for new configurations. Existing shortcuts and saved recording modes are preserved.
 - Right Ctrl can be bound on its own. Using it with another key, a mouse button, or the scroll wheel leaves ordinary shortcuts available. Cancelled shortcut audio stays ineligible for transcription after a restart.
