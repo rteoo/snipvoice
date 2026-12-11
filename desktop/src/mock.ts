@@ -38,6 +38,7 @@ const SUMMARY = [
   "• Ana envia o resumo ao time até amanhã.",
 ].join("\n");
 const TRANSCRIPT = "Bom dia a todos, vamos começar. Primeiro item: o cronograma da entrega.\n\nFechamos a revisão na sexta.";
+const SPEAKER_TRANSCRIPT = "Microfone: Bom dia a todos, vamos começar. Primeiro item: o cronograma da entrega.\n\nÁudio do sistema: Combinado. A revisão do contrato fica com o jurídico até quarta.\n\nMicrofone: Fechamos a revisão na sexta.";
 const PROFILES = [
   { id: "meeting_notes", name: "Notas de reunião", description: "Visão geral, decisões e próximos passos.", disabled: false, custom: false, baseName: "Notas de reunião", instructions: "" },
   { id: "interview", name: "Entrevista", description: "Perguntas, respostas e sinais relevantes.", disabled: false, custom: false, baseName: "Entrevista", instructions: "" },
@@ -217,8 +218,8 @@ export class MockTransport implements Transport {
         return {
           text:
             params.style === "timestamped"
-              ? "00:00:04 Microfone: Bom dia a todos, vamos começar.\n00:00:11 Sistema: Primeiro item: o cronograma da entrega.\n00:01:02 Microfone: Fechamos a revisão na sexta."
-              : TRANSCRIPT,
+              ? "00:00:04 Microfone: Bom dia a todos, vamos começar.\n00:00:11 Áudio do sistema: Primeiro item: o cronograma da entrega.\n00:01:02 Microfone: Fechamos a revisão na sexta."
+              : params.speakers === true ? SPEAKER_TRANSCRIPT : TRANSCRIPT,
           truncated: false,
           empty: false,
         };
@@ -420,6 +421,8 @@ export class MockTransport implements Transport {
         return { id: params.reportId, text: SUMMARY, sections: [{ name: String(params.section), text: String(params.text) }], reviewable: true, generation: 2 };
       case "library.exportReport":
         return { saved: true, name: "relatorio.md" };
+      case "library.profiles":
+        return { profiles: PROFILES };
       case "library.saveProfile":
         return { profileId: "meu-formato" };
       case "library.setProfileEnabled":

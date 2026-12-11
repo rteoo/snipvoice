@@ -1,7 +1,7 @@
 // Biblioteca: browse and select a recording, then read, summarize,
 // export or delete it.
 import { allowEngineForeground, type Bridge } from "../bridge";
-import { button, h, icon, replace, STATE_ICONS, stateIcon } from "../dom";
+import { button, flashCopied, h, icon, iconButton, ICONS, replace, STATE_ICONS, stateIcon } from "../dom";
 import { tr } from "../i18n";
 import type { FilesView, LibraryItem, LibraryPage, RecordingView, SessionDetail, SummaryView, Transcript, TrashPreview } from "../types";
 import { confirmDialog, copyText, MessageSlot, pageHeader, toneText } from "../ui";
@@ -47,7 +47,7 @@ export class LibraryView {
   private transcription: PendingTranscription | null = null;
   private transcriptionTimer?: number;
   private importing = false;
-  private readonly importButton = button(tr("Importar áudio…"), () => void this.importAudio(), "quiet");
+  private readonly importButton = iconButton(tr("Importar áudio…"), ICONS.import, () => void this.importAudio());
   private readonly tbody = h("tbody");
   private readonly count = h("p", { class: "caption", attrs: { role: "status" } });
   private readonly pager = h("div", { class: "btn-row" });
@@ -58,7 +58,7 @@ export class LibraryView {
     private readonly enginePid: number,
     openProviderSettings: () => void,
   ) {
-    this.summary = new SummaryPanel(bridge, this.messages, enginePid, () => {
+    this.summary = new SummaryPanel(bridge, this.messages, () => {
       this.showSection("transcript");
       this.detailPane.querySelector<HTMLElement>("#tab-transcript")?.focus();
     }, openProviderSettings);
@@ -75,7 +75,7 @@ export class LibraryView {
       pageHeader(
         tr("Biblioteca"),
         this.importButton,
-        button(tr("Lixeira…"), () => openTrash(this.bridge, () => void this.refresh()), "quiet"),
+        iconButton(tr("Lixeira…"), ICONS.trash, () => openTrash(this.bridge, () => void this.refresh())),
       ),
       this.messages.element,
       h(
@@ -272,9 +272,11 @@ export class LibraryView {
     const paged = this.backStack.length > 0 || this.nextCursor !== null;
     const words = count === 1 ? tr("1 gravação") : tr("{count} gravações", { count });
     this.count.textContent = paged ? tr("{count} · página {page}", { count: words, page: this.backStack.length + 1 }) : words;
-    const previous = button(tr("‹ Anterior"), () => this.page(-1), "quiet");
+    const previous = iconButton(tr("Página anterior"), ICONS.previous, () => this.page(-1));
+    previous.classList.add("compact");
     previous.disabled = this.listPending || !this.backStack.length;
-    const next = button(tr("Próxima ›"), () => this.page(1), "quiet");
+    const next = iconButton(tr("Próxima página"), ICONS.next, () => this.page(1));
+    next.classList.add("compact");
     next.disabled = this.listPending || this.nextCursor === null;
     replace(this.pager, ...(paged ? [previous, next] : []));
   }
@@ -305,7 +307,7 @@ export class LibraryView {
     if (!detail) return;
     const request = ++this.transcriptToken;
     try {
-      const transcript = await this.bridge.call<Transcript>("library.transcript", { id: detail.id, revision: detail.revision, style: this.style });
+      const transcript = await this.bridge.call<Transcript>("library.transcript", { id: detail.id, revision: detail.revision, style: this.style, speakers: true });
       if (token !== this.detailToken || request !== this.transcriptToken) return;
       this.transcript = transcript;
     } catch (error) {
@@ -349,8 +351,8 @@ export class LibraryView {
       return;
     }
     const title = h("h2", { class: "selectable", text: detail.title, attrs: { tabindex: -1 } });
-    const rename = button(tr("Renomear"), () => this.editTitle(title), "quiet");
-    rename.title = "F2";
+    const rename = iconButton(tr("Renomear (F2)"), ICONS.rename, () => this.editTitle(title));
+    rename.classList.add("compact");
     const labels: Record<Section, string> = { transcript: tr("Transcrição"), summary: tr("Resumo"), files: tr("Arquivos") };
     const tabs = h("div", { class: "tabs", attrs: { role: "tablist", "aria-label": tr("Seções da gravação") } });
     for (const section of SECTIONS) {
@@ -427,7 +429,7 @@ export class LibraryView {
     );
     styles.querySelectorAll("button").forEach((node, index) => node.setAttribute("aria-pressed", String((index === 0) === (this.style === "full_text"))));
     const transcript = this.transcript;
-    const copy = button(tr("Copiar transcrição"), () => void this.copyTranscript(), "primary");
+    const copy = iconButton(tr("Copiar transcrição"), ICONS.copy, () => void this.copyTranscript(copy));
     // A partial copy would pass for the whole transcript.
     copy.disabled = !transcript || transcript.empty || transcript.truncated;
     const body = !transcript
@@ -438,7 +440,7 @@ export class LibraryView {
           this.detail && this.filesView?.canTranscribe ? this.transcribeControl(this.detail.id) : null)
         : this.style === "timestamped" && this.detail?.playable
           ? this.timedTranscript(transcript.text)
-          : h("article", { class: "transcript selectable", text: transcript.text, attrs: { tabindex: 0 } });
+          : speakerTranscript(transcript.text);
     if (this.detail) this.player.show(this.detail);
     return [
       this.player.element,
@@ -633,13 +635,37 @@ export class LibraryView {
     input.select();
   }
 
-  private async copyTranscript(): Promise<void> {
+  private async copyTranscript(control: HTMLButtonElement): Promise<void> {
     if (!this.transcript || this.transcript.empty) return;
-    if (await copyText(this.transcript.text)) this.messages.say(tr("Transcrição copiada."));
+    if (await copyText(this.transcript.text)) {
+      flashCopied(control, tr("Copiar transcrição"));
+      this.messages.say(tr("Transcrição copiada."));
+    }
     else this.messages.fail(tr("Não foi possível copiar a transcrição"), tr("Selecione o texto e pressione Ctrl+C"), { tone: "warning" });
   }
 
   hasSelection(): boolean {
     return this.detail !== null;
   }
+}
+
+/**
+ * Full text with a mark where the source changes. The engine starts such a paragraph
+ * with the source's label ("Microfone: …"), in the window's language.
+ */
+function speakerTranscript(text: string): HTMLElement {
+  const article = h("article", { class: "transcript selectable", attrs: { tabindex: 0, "aria-label": tr("Transcrição") } });
+  const labels = [["microphone", tr("Microfone")], ["system", tr("Áudio do sistema")]] as const;
+  let marked = false;
+  for (const paragraph of text.split(/\n{2,}/)) {
+    const source = labels.find(([, label]) => paragraph.startsWith(`${label}: `));
+    if (source) {
+      marked = true;
+      article.append(h("p", { class: "speaker", text: source[1], attrs: { "data-track": source[0] } }));
+    }
+    article.append(h("p", { text: source ? paragraph.slice(source[1].length + 2) : paragraph }));
+  }
+  if (marked) article.classList.add("speakers");
+  else article.replaceChildren(text);
+  return article;
 }

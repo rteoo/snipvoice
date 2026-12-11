@@ -88,6 +88,7 @@ class LibraryActions:
     def methods(self):
         return {
             "library.summary": self.summary,
+            "library.profiles": self.profiles,
             "library.generateSummary": self.generate_summary,
             "library.versions": self.versions,
             "library.version": self.version,
@@ -210,6 +211,11 @@ class LibraryActions:
                 return format_summary(merged), name
         metadata = self.meetings.get_session(session_id, include_events=False) or {}
         return format_summary(metadata.get("summary") or metadata.get("reviewed_summary")), ""
+
+    def profiles(self, _params):
+        """Every summary format, for managing them outside a recording."""
+        language = self._language(self._settings())
+        return {"profiles": [self._profile_view(item, language) for item in self._profiles(language)]}
 
     def summary(self, params):
         session_id = _session_id(params)
@@ -551,7 +557,9 @@ class LibraryActions:
         if style not in {"markdown", "text"}:
             raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
         include_timestamps = params.get("includeTimestamps", False)
-        if not isinstance(include_timestamps, bool):
+        # Omitted keeps each format's default: timestamped lines name their source.
+        include_speakers = params.get("includeSpeakers")
+        if not isinstance(include_timestamps, bool) or not isinstance(include_speakers, (bool, type(None))):
             raise RpcFailure(tr("Pedido inválido."), code=INVALID_PARAMS)
         suffix = ".md" if style == "markdown" else ".txt"
         label = "Markdown" if style == "markdown" else tr("Texto")
@@ -563,7 +571,7 @@ class LibraryActions:
             metadata = self.meetings.get_session(session_id, include_events=False)
             return self.meetings.export_transcript(
                 session_id, path, style="timestamped" if include_timestamps else "full_text",
-                revision=active_transcript_revision(metadata),
+                revision=active_transcript_revision(metadata), speakers=include_speakers,
             )
         self._engine_call(write_transcript, tr("Não foi possível exportar a transcrição"))
         return {"saved": True, "name": os.path.basename(path)}

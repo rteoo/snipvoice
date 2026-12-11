@@ -1,6 +1,6 @@
 // Lixeira: restore a recording or delete it for good; emptying removes only expired ones.
 import type { Bridge } from "../bridge";
-import { button, h, replace } from "../dom";
+import { button, h, iconButton, ICONS, replace } from "../dom";
 import { tr } from "../i18n";
 import type { TrashItem, TrashList } from "../types";
 import { typedConfirmDialog, type MessageSlot } from "../ui";
@@ -27,7 +27,7 @@ export class TrashCleanupCard {
           onChanged();
           void this.load();
         })),
-        button(tr("Atualizar"), () => void this.load(), "quiet"),
+        iconButton(tr("Atualizar"), ICONS.refresh, () => void this.load()),
       ),
     );
   }
@@ -155,7 +155,7 @@ export function openTrash(bridge: Bridge, onChanged: () => void): void {
       ),
     ),
     status,
-    h("div", { class: "dialog-actions" }, button(tr("Atualizar"), () => void load(), "quiet"), empty, purge, restore, button(tr("Fechar"), close)),
+    h("div", { class: "dialog-actions" }, iconButton(tr("Atualizar"), ICONS.refresh, () => void load()), empty, purge, restore, button(tr("Fechar"), close)),
   );
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();

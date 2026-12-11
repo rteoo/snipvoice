@@ -12,6 +12,7 @@ export class FilesPanel {
   private busy = false;
   private transcriptionBlocked = false;
   private includeTimestamps = false;
+  private includeSpeakers = true;
 
   constructor(
     private readonly bridge: Bridge,
@@ -30,15 +31,18 @@ export class FilesPanel {
 
   private render(): void {
     const view = this.view;
-    const markdown = button(tr("Markdown…"), () => void this.save("library.exportText", { format: "markdown", includeTimestamps: this.includeTimestamps }, (name) => tr("Transcrição exportada como {name}.", { name })));
-    const text = button(tr("Texto…"), () => void this.save("library.exportText", { format: "text", includeTimestamps: this.includeTimestamps }, (name) => tr("Transcrição exportada como {name}.", { name })));
-    const timestamps = h("label", { class: "check" },
+    const exportText = (format: "markdown" | "text") => void this.save("library.exportText", { format, includeTimestamps: this.includeTimestamps, includeSpeakers: this.includeSpeakers }, (name) => tr("Transcrição exportada como {name}.", { name }));
+    const markdown = button(tr("Markdown…"), () => exportText("markdown"));
+    const text = button(tr("Texto…"), () => exportText("text"));
+    const option = (label: string, checked: boolean, set: (value: boolean) => void) => h("label", { class: "check" },
       h("input", {
-        attrs: { type: "checkbox", checked: this.includeTimestamps, disabled: this.busy },
-        on: { change: (event) => { this.includeTimestamps = (event.currentTarget as HTMLInputElement).checked; } },
+        attrs: { type: "checkbox", checked, disabled: this.busy },
+        on: { change: (event) => set((event.currentTarget as HTMLInputElement).checked) },
       }),
-      h("span", { text: tr("Incluir horários") }),
+      h("span", { text: label }),
     );
+    const timestamps = option(tr("Incluir horários"), this.includeTimestamps, (value) => (this.includeTimestamps = value));
+    const speakers = option(tr("Identificar fontes (Microfone / Áudio do sistema)"), this.includeSpeakers, (value) => (this.includeSpeakers = value));
     const download = button(tr("Baixar áudio final…"), () => void this.save("library.exportAudio", {}, (name) => tr("Áudio final salvo como {name}.", { name })), "primary");
     download.disabled = this.busy || !view?.final;
     const prepare = view?.canPrepare ? button(tr("Preparar áudio final"), () => void this.prepareAudio()) : null;
@@ -57,7 +61,7 @@ export class FilesPanel {
         : tr("Esta gravação ainda não tem áudio final salvo.");
     replace(
       this.element,
-      h("section", { class: "card stack-sm" }, h("h3", { text: tr("Exportar texto") }), timestamps, h("div", { class: "btn-row" }, markdown, text)),
+      h("section", { class: "card stack-sm" }, h("h3", { text: tr("Exportar texto") }), timestamps, speakers, h("div", { class: "btn-row" }, markdown, text)),
       h("section", { class: "card stack-sm" }, h("h3", { text: tr("Áudio final") }), h("p", { class: "caption", text: audioFacts }), h("div", { class: "btn-row" }, download, prepare, transcribe)),
       h("section", { class: "card stack-sm danger-zone" }, h("h3", { text: tr("Zona de risco") }), h("p", { class: "caption", text: tr("Vai para a lixeira, de onde ainda pode ser restaurada.") }), h("div", { class: "btn-row" }, remove)),
     );

@@ -27,6 +27,8 @@ _TRACK_LABELS = {
     "system": N_("Áudio do sistema"),
     "final": N_("Áudio final"),
 }
+# Only captured sources say who spoke; an imported or mixed file has one track.
+_SPEAKER_TRACKS = frozenset({"microphone", "system"})
 
 _WEEKDAYS = (N_("seg."), N_("ter."), N_("qua."), N_("qui."), N_("sex."), N_("sáb."), N_("dom."))
 _MONTHS = (N_("jan."), N_("fev."), N_("mar."), N_("abr."), N_("maio"), N_("jun."),
@@ -77,14 +79,14 @@ def _segment_text(segment: Mapping) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _timestamped(segments: Iterable[Mapping]) -> Iterator[str]:
+def _timestamped(segments: Iterable[Mapping], speakers: bool) -> Iterator[str]:
     for segment in segments:
         if not isinstance(segment, Mapping):
             continue
         text = _segment_text(segment)
         if not text:
             continue
-        label = _TRACK_LABELS.get(segment.get("track"))
+        label = _TRACK_LABELS.get(segment.get("track")) if speakers else None
         prefix = _timestamp(segment.get("start", 0))
         if label:
             prefix += f" {tr(label)}:"
@@ -94,11 +96,21 @@ def _timestamped(segments: Iterable[Mapping]) -> Iterator[str]:
 
 
 def _readable(segments: Iterable[Mapping], paragraph_chars: int,
-              pause_seconds: float) -> Iterator[str]:
+              pause_seconds: float, speakers: bool) -> Iterator[str]:
     paragraph = []
     paragraph_length = 0
     previous = None
     previous_end: Optional[float] = None
+    labelled = None
+
+    def finish(track):
+        # A label marks each change of source, not every paragraph of one turn.
+        nonlocal labelled
+        text = " ".join(paragraph)
+        if speakers and track in _SPEAKER_TRACKS and track != labelled:
+            labelled = track
+            return f"{tr(_TRACK_LABELS[track])}: {text}"
+        return text
 
     for segment in segments:
         if not isinstance(segment, Mapping):
@@ -118,7 +130,7 @@ def _readable(segments: Iterable[Mapping], paragraph_chars: int,
             or paragraph_length + len(text) + 1 > paragraph_chars
         )
         if should_break:
-            yield " ".join(paragraph)
+            yield finish(previous)
             paragraph = []
             paragraph_length = 0
         paragraph.append(text)
@@ -126,22 +138,29 @@ def _readable(segments: Iterable[Mapping], paragraph_chars: int,
         previous = track
         previous_end = max(end, start)
     if paragraph:
-        yield " ".join(paragraph)
+        yield finish(previous)
 
 
 def iter_formatted_transcript(segments: Iterable[Mapping], style: str = READABLE,
                               *, paragraph_chars: int = DEFAULT_PARAGRAPH_CHARS,
-                              pause_seconds: float = DEFAULT_PAUSE_SECONDS) -> Iterator[str]:
-    """Yield complete transcript paragraphs/lines without a UI size ceiling."""
+                              pause_seconds: float = DEFAULT_PAUSE_SECONDS,
+                              speakers: Optional[bool] = None) -> Iterator[str]:
+    """Yield complete transcript paragraphs/lines without a UI size ceiling.
+
+    ``speakers`` labels each line or change of source (Microfone / Áudio do
+    sistema); by default timestamped lines carry it and readable text does not.
+    """
     style = _mode(style)
+    if speakers is not None and not isinstance(speakers, bool):
+        raise ValueError("speakers must be a boolean.")
     if style == TIMESTAMPED:
-        yield from _timestamped(segments)
+        yield from _timestamped(segments, speakers is not False)
         return
     if not isinstance(paragraph_chars, int) or paragraph_chars < 1:
         raise ValueError("paragraph_chars must be a positive integer.")
     if not isinstance(pause_seconds, (int, float)) or pause_seconds < 0:
         raise ValueError("pause_seconds must be non-negative.")
-    yield from _readable(segments, paragraph_chars, float(pause_seconds))
+    yield from _readable(segments, paragraph_chars, float(pause_seconds), bool(speakers))
 
 
 def format_transcript(segments: Iterable[Mapping], style: str = READABLE, **kwargs) -> str:

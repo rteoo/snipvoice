@@ -1,7 +1,7 @@
 // Playback of a recording's saved final audio. The engine plays it; its
 // progress arrives with every recording.state push.
 import type { Bridge } from "../bridge";
-import { button, h, replace } from "../dom";
+import { h, iconButton, ICONS, replace, setIcon } from "../dom";
 import { tr } from "../i18n";
 import type { RecordingView, SessionDetail } from "../types";
 import type { MessageSlot } from "../ui";
@@ -22,7 +22,9 @@ export class Player {
   private blocked = "";
   private dragging = false;
   private failedGeneration = -1;
-  private readonly toggle = button(tr("Reproduzir"), () => void this.togglePlayback(), "primary");
+  /** Where a pause asked the engine to stop, so its end keeps the place instead of rewinding. */
+  private pausedAt: number | null = null;
+  private readonly toggle = iconButton(tr("Reproduzir"), ICONS.play, () => void this.togglePlayback(), "primary");
   private readonly slider = h("input", { attrs: { type: "range", min: 0, step: 1, "aria-label": tr("Posição do áudio") } });
   private readonly time = h("span", { class: "caption num" });
   private readonly status = h("p", { class: "caption", attrs: { role: "status" } });
@@ -71,8 +73,11 @@ export class Player {
       : state !== "idle" || previewing ? tr("A reprodução não está disponível durante outra operação.") : "";
     this.generation = playback.generation;
     this.playback = playback;
-    if (ended) this.slider.value = "0";
-    if (this.detail?.playable && (ended || (wasBlocked && !this.blocked))) {
+    const paused = ended && this.pausedAt !== null;
+    if (ended) this.slider.value = String(paused ? this.pausedAt : 0);
+    if (!playback.active) this.pausedAt = null;
+    if (paused) this.status.textContent = tr("Reprodução pausada.");
+    else if (this.detail?.playable && (ended || (wasBlocked && !this.blocked))) {
       this.status.textContent = tr("Pronto para ouvir.");
     }
     if (playback.failed && playback.sessionId === this.detail?.id && playback.generation !== this.failedGeneration) {
@@ -94,7 +99,10 @@ export class Player {
     const detail = this.detail;
     if (!detail) return;
     const playing = this.playing;
-    this.toggle.textContent = playing ? tr("Parar") : tr("Reproduzir");
+    if (playing !== (this.toggle.dataset.playing === "true")) {
+      this.toggle.dataset.playing = String(playing);
+      setIcon(this.toggle, playing ? ICONS.pause : ICONS.play, playing ? tr("Pausar") : tr("Reproduzir"));
+    }
     this.toggle.disabled = !detail.playable || (!playing && !!this.blocked);
     this.slider.disabled = !detail.playable || !!this.blocked;
     const position = playing ? (this.playback?.position ?? 0) : Number(this.slider.value);
@@ -106,10 +114,12 @@ export class Player {
 
   private async togglePlayback(): Promise<void> {
     if (this.playing) {
+      // The engine only stops; keeping the position here makes it a pause.
+      this.pausedAt = Math.round(this.playback?.position ?? Number(this.slider.value));
       try {
         await this.bridge.call("library.stopPlayback");
-        this.status.textContent = tr("Reprodução parada.");
       } catch (error) {
+        this.pausedAt = null;
         this.messages.fail(tr("Não foi possível concluir a ação."), "", { error });
       }
       return;

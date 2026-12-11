@@ -4,6 +4,7 @@ import { button, h, replace } from "../dom";
 import { tr } from "../i18n";
 import type { RecordingSettingsView, RecordingValues } from "../types";
 import type { MessageSlot } from "../ui";
+import { SummaryFormatsCard } from "./settings-summary-formats";
 import { SummaryProviderSettingsCard } from "./settings-summary-provider";
 
 /** The bar every draft form ends with: what state the draft is in, Discard, Save. */
@@ -24,6 +25,7 @@ export class RecordingSettings {
   private saving = false;
   private receipt = "";
   private readonly summaryProvider: SummaryProviderSettingsCard;
+  private readonly summaryFormats: SummaryFormatsCard;
 
   constructor(
     private readonly bridge: Bridge,
@@ -31,6 +33,7 @@ export class RecordingSettings {
     private readonly enginePid: number,
   ) {
     this.summaryProvider = new SummaryProviderSettingsCard(bridge);
+    this.summaryFormats = new SummaryFormatsCard(bridge, messages);
   }
 
   get dirty(): boolean {
@@ -43,6 +46,7 @@ export class RecordingSettings {
 
   async load(): Promise<void> {
     void this.summaryProvider.load();
+    void this.summaryFormats.load();
     if (this.recordingDirty) return this.render();
     try {
       this.accept(await this.bridge.call<RecordingSettingsView>("settings.recording"));
@@ -137,6 +141,7 @@ export class RecordingSettings {
       ),
       h("div", { class: "save-slot" }),
       this.summaryProvider.element,
+      this.summaryFormats.element,
     );
     if (focused) this.element.querySelector<HTMLElement>(`#${focused}`)?.focus();
     this.renderBar();
