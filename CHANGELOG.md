@@ -6,6 +6,7 @@
 - The live recording waveform uses the same decibel scale as the level meters, so a quiet microphone is no longer drawn as a flat line beside louder system audio.
 - The Summary tab is now a single row: format, optional focus, generate and copy. Summary formats are created, duplicated, edited, switched off and deleted in Recording settings. The saved-versions panel is gone from the new manager; the classic manager still has it.
 - Common actions in the Library, Recording, Dictation and Trash use icon buttons with tooltips. Pausing playback keeps your place instead of returning to the start.
+- Windows release builds strip build-machine paths from the bundled llama.cpp libraries, the manager window and package metadata, and fail if any packaged file still contains the builder's user-profile path.
 
 ## 1.5.1 - 2026-12-08
 
