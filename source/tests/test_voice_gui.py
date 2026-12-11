@@ -1514,6 +1514,9 @@ class ManagerGuiSmokeTests(unittest.TestCase):
             self._on_gui(inspect)
             queued.pop()()
             self._on_gui(lambda _root: self.assertFalse(getattr(self.app, "_voice_history_refreshers", [])))
+            # Drop the widgets on the GUI thread; a later collection on this thread
+            # would free the Tcl interpreter here and abort with Tcl_AsyncDelete.
+            self._on_gui(lambda _root: built.clear())
 
     def test_rejected_dictation_save_keeps_the_form_dirty(self):
         voice = _ensure_voice(self.app)
