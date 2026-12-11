@@ -482,7 +482,7 @@ class PackagingExcludeTests(unittest.TestCase):
         source_version = re.search(r'^APP_VERSION = "([^"]+)"$', texts["source"], re.M)
         installer_version = re.search(r'^#define MyAppVersion "([^"]+)"$', texts["installer"], re.M)
         workflow_version = re.search(r'^  SNIPVOICE_VERSION: "([^"]+)"$', texts["workflow"], re.M)
-        version = "1.5.1"
+        version = "1.6.0"
         for declared in (source_version, installer_version, workflow_version):
             self.assertEqual(declared.group(1), version)
         self.assertIn(f'Version: {version}\nChannel: stable', texts["source"])
