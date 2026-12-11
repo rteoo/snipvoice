@@ -107,7 +107,9 @@ def _readable(segments: Iterable[Mapping], paragraph_chars: int,
         # A label marks each change of source, not every paragraph of one turn.
         nonlocal labelled
         text = " ".join(paragraph)
-        if speakers and track in _SPEAKER_TRACKS and track != labelled:
+        if track not in _SPEAKER_TRACKS:
+            labelled = None
+        elif speakers and track != labelled:
             labelled = track
             return f"{tr(_TRACK_LABELS[track])}: {text}"
         return text

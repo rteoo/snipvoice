@@ -34,10 +34,12 @@ class MeetingTextTests(unittest.TestCase):
             {"track": "system", "start": 11, "end": 12, "text": "Tudo."},
             {"track": "microphone", "start": 13, "end": 14, "text": "Certo."},
             {"track": "final", "start": 15, "end": 16, "text": "Importado."},
+            {"track": "microphone", "start": 17, "end": 18, "text": "Voltei."},
         ]
         self.assertEqual(
             format_transcript(segments, speakers=True),
-            "Microfone: Oi.\n\nTudo bem?\n\nÁudio do sistema: Tudo.\n\nMicrofone: Certo.\n\nImportado.",
+            "Microfone: Oi.\n\nTudo bem?\n\nÁudio do sistema: Tudo.\n\nMicrofone: Certo.\n\nImportado."
+            "\n\nMicrofone: Voltei.",
         )
         self.assertNotIn("Microfone", format_transcript(segments))
 

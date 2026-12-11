@@ -10,6 +10,7 @@ export class SummaryFormatsCard {
   readonly element = h("section", { class: "card stack-sm summary-formats" });
   private profiles: SummaryProfile[] | null = null;
   private busy = false;
+  private token = 0;
 
   constructor(
     private readonly bridge: Bridge,
@@ -17,10 +18,15 @@ export class SummaryFormatsCard {
   ) {}
 
   async load(): Promise<void> {
+    // Settings visits and saves both reload; only the newest answer is shown.
+    const token = ++this.token;
     if (this.profiles === null) this.render();
     try {
-      this.profiles = (await this.bridge.call<{ profiles: SummaryProfile[] }>("library.profiles")).profiles;
+      const { profiles } = await this.bridge.call<{ profiles: SummaryProfile[] }>("library.profiles");
+      if (token !== this.token) return;
+      this.profiles = profiles;
     } catch (error) {
+      if (token !== this.token) return;
       this.profiles ??= [];
       this.messages.fail(tr("Não foi possível carregar os formatos de resumo"), "", { error });
     }
@@ -77,7 +83,9 @@ export class SummaryFormatsCard {
     }
     this.busy = false;
     await this.load();
-    if (focused) this.element.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)?.focus();
+    // A deleted row takes its button with it; focus falls back to Create.
+    const target = focused ? this.element.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`) : null;
+    (target ?? this.element.querySelector<HTMLElement>(".card-head .btn"))?.focus();
   }
 
   private async edit(mode: "create" | "duplicate" | "edit", base?: SummaryProfile): Promise<void> {

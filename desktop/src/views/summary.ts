@@ -80,7 +80,7 @@ export class SummaryPanel {
     focus.disabled = busy;
     focus.addEventListener("input", () => (this.focusText = focus.value));
     focus.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") void this.generate();
+      if (event.key === "Enter" && !event.isComposing) void this.generate();
     });
     const generateLabel = here ? tr("Gerando…") : view.text ? tr("Gerar outra versão") : tr("Gerar resumo");
     const generate = iconButton(generateLabel, ICONS.ai, () => void this.generate(), view.text ? "neutral" : "primary");
