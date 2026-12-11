@@ -15,6 +15,10 @@ if errorlevel 1 (
         goto missing_rust
     )
 )
+rem Rust embeds source paths (cargo registry, this checkout) in panic messages;
+rem map the profile away so the shipped exe names no build-machine account.
+rem The encoded form takes one flag verbatim, so a profile path with spaces stays intact.
+set "CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~"
 pushd "%DESKTOP_DIR%"
 if errorlevel 1 goto directory
 rem npm ci installs exactly package-lock.json; tauri build type-checks, bundles and compiles.

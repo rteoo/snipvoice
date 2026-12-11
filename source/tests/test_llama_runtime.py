@@ -202,6 +202,19 @@ class LlamaRuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "CMake installation is required"):
                 recipe.build_environment()
 
+    def test_compilers_trim_the_build_root_from_embedded_source_paths(self):
+        environment = {"CFLAGS": "-O2"}
+        with mock.patch.object(recipe.platform, "system", return_value="Windows"):
+            recipe.trim_build_paths(environment, "C:\\b\\lb-x")
+        self.assertEqual(environment, {"CFLAGS": "-O2 /d1trimfile:C:\\b\\lb-x\\",
+                                       "CXXFLAGS": "/d1trimfile:C:\\b\\lb-x\\"})
+        environment = {}
+        with mock.patch.object(recipe.platform, "system", return_value="Darwin"):
+            recipe.trim_build_paths(environment, "/tmp/lb-x")
+        self.assertEqual(environment["CXXFLAGS"], "-ffile-prefix-map=/tmp/lb-x=.")
+        with self.assertRaisesRegex(RuntimeError, "without whitespace"):
+            recipe.trim_build_paths({}, "C:\\a b\\lb-x")
+
     def test_sealed_wheel_record_covers_provenance_license_and_native_files(self):
         wheel = self.root / "llama_cpp_python.whl"
         license_path = self.root / "LICENSE"

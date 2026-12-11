@@ -180,6 +180,20 @@ def seal_wheel(wheel, native_license, backends="minimal"):
     return manifest
 
 
+def trim_build_paths(environment, root):
+    """Compile __FILE__ relative to the build root so no build-machine path ships."""
+    if any(character.isspace() for character in str(root)):
+        raise RuntimeError(f"Use a --work-dir without whitespace; compiler path trimming cannot quote {root}")
+    if platform.system() == "Windows":
+        # /pathmap leaves __FILE__ absolute; /d1trimfile rewrites it and accepts
+        # the forward-slash paths CMake passes to cl.
+        flag = f"/d1trimfile:{root}\\"
+    else:
+        flag = f"-ffile-prefix-map={root}=."
+    for name in ("CFLAGS", "CXXFLAGS"):
+        environment[name] = " ".join(filter(None, (environment.get(name, ""), flag)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path, required=True)
@@ -199,6 +213,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="lb-", dir=work) as temporary:
         root = Path(temporary)
         environment["TMP"] = environment["TEMP"] = str(root)
+        trim_build_paths(environment, root)
         extracted = {}
         for name, (url, digest) in SOURCES.items():
             archive = work / (name + ".tar.gz")

@@ -101,6 +101,16 @@ if not exist "%STAGING_DIR%" (
     goto cleanup_and_fail
 )
 
+REM pip records the local wheel path of directly installed wheels; the app never reads it.
+for /d %%D in ("%STAGING_DIR%\_internal\*.dist-info") do (
+    if exist "%%D\direct_url.json" del /q "%%D\direct_url.json"
+)
+python "%REPO_DIR%\packaging\release_path_scan.py" "%STAGING_DIR%"
+if errorlevel 1 (
+    echo Packaging failed: the staged dist embeds this machine's user profile path.
+    goto cleanup_and_fail
+)
+
 start "" /wait "%STAGING_DIR%\Snipvoice.exe" --voice-runtime-probe
 if errorlevel 1 (
     echo Packaging failed: the staged voice runtime probe did not pass.
