@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import struct
 import tempfile
 import unittest
@@ -10,6 +11,9 @@ from meeting_storage import (CaptureCompactionError, CaptureVerificationError,
                              compact_capture, recover_capture_compaction,
                              verify_final_audio, _session_lock)
 from meeting_store import MeetingStore
+
+# Beside this file, so the suite also runs from the repository root (release gate).
+TEST_TMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp")
 
 
 class FakeStore:
@@ -50,7 +54,8 @@ def _decoder_factory(chunks):
 
 class MeetingStorageTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="tests/tmp")
+        os.makedirs(TEST_TMP, exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=TEST_TMP)
         self.root = Path(self.temp.name)
         self.mp3 = self.root / "final.mp3"
         self.mp3.write_bytes(b"synthetic mp3")
