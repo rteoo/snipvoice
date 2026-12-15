@@ -11,6 +11,7 @@ import os
 import sys
 import threading
 import time
+import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -514,6 +515,33 @@ class ManagerHostTests(unittest.TestCase):
             self.assertFalse(self.host.window_visible)
             self.assertTrue(self.host.window_visible)
             self.assertEqual([call.args for call in visible.call_args_list], [(42,), (42,)])
+
+    @unittest.skipUnless(sys.platform == "win32", "Win32 window enumeration")
+    def test_minimized_manager_ignores_its_tool_windows(self):
+        # Observed tao layout: a minimized main window plus a visible,
+        # never-minimized "Tao Thread Event Target" tool window.
+        windows = {1: (42, True, False, 0x80), 2: (42, True, True, 0), 3: (7, True, False, 0)}
+
+        def enum_windows(visit, _param):
+            for hwnd in windows:
+                if not visit(hwnd, 0):
+                    break
+            return True
+
+        def owner_pid(hwnd, owner):
+            owner._obj.value = windows[hwnd][0]
+            return 1
+
+        # Plain functions, so the code under test can set argtypes on them.
+        def field(index):
+            return lambda hwnd, *_args: windows[hwnd][index]
+
+        user32 = types.SimpleNamespace(EnumWindows=enum_windows, GetWindowThreadProcessId=owner_pid,
+                                       IsWindowVisible=field(1), IsIconic=field(2), GetWindowLongW=field(3))
+        with patch.object(manager_bridge.ctypes.windll, "user32", user32, create=True):
+            self.assertFalse(manager_bridge._windows_manager_visible(42))
+            windows[2] = (42, True, False, 0)
+            self.assertTrue(manager_bridge._windows_manager_visible(42))
 
     def test_tray_can_open_the_dictation_settings_section(self):
         self.assertTrue(self.host.show("settings", settings_section="dictation"))

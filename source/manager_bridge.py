@@ -731,8 +731,17 @@ def tauri_manager_requested():
     return os.environ.get(MANAGER_KIND_ENV, "").strip().lower() != "tk"
 
 
+_GWL_EXSTYLE = -20
+_WS_EX_TOOLWINDOW = 0x00000080
+
+
 def _windows_manager_visible(pid):
-    """Inspect native top-level windows, including while the webview is suspended."""
+    """Inspect native top-level windows, including while the webview is suspended.
+
+    Tool windows are skipped: tao keeps a visible, never-minimized
+    "Tao Thread Event Target" helper, which would make a minimized manager
+    look open and hide the recording indicator.
+    """
     user32 = ctypes.windll.user32
     enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user32.EnumWindows.argtypes = (enum_proc, wintypes.LPARAM)
@@ -743,6 +752,8 @@ def _windows_manager_visible(pid):
     user32.IsWindowVisible.restype = wintypes.BOOL
     user32.IsIconic.argtypes = (wintypes.HWND,)
     user32.IsIconic.restype = wintypes.BOOL
+    user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.GetWindowLongW.restype = ctypes.c_long
     visible = False
 
     @enum_proc
@@ -750,7 +761,9 @@ def _windows_manager_visible(pid):
         nonlocal visible
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        visible = owner.value == pid and bool(user32.IsWindowVisible(hwnd)) and not user32.IsIconic(hwnd)
+        visible = (owner.value == pid and bool(user32.IsWindowVisible(hwnd))
+                   and not user32.IsIconic(hwnd)
+                   and not user32.GetWindowLongW(hwnd, _GWL_EXSTYLE) & _WS_EX_TOOLWINDOW)
         return not visible
 
     user32.EnumWindows(visit, 0)
