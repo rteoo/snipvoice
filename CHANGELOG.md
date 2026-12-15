@@ -1,6 +1,12 @@
 # Changelog
 
-## 1.6.0 - Release candidate
+## 1.6.1 - Release candidate
+
+- The tray microphone is larger and bolder at small sizes, so it matches the icons around it.
+- On Windows, the tray icon follows the taskbar theme: a light tile on a light taskbar and the dark tile on a dark one. It switches when the theme changes.
+- Windows notifications show the SnipVoice icon, in the same light or dark variant as the tray.
+
+## 1.6.0 - 2026-12-11
 
 - Library transcripts mark where the speaker source changes, as Microfone or Áudio do sistema, and copying keeps those labels. Text exports can include them too, with a new option that is on by default.
 - The live recording waveform uses the same decibel scale as the level meters, so a quiet microphone is no longer drawn as a flat line beside louder system audio.
