@@ -289,6 +289,7 @@ class Snipvoice:
             restore_delay=timings["paste_restore_delay"],
         )
         self.icon = None
+        self._tray_light = False
         self.manager_window = None
         self._manager_host = None
         self._manager_resume_after = None
@@ -1302,11 +1303,8 @@ class Snipvoice:
             pystray.MenuItem(APP_DISPLAY_NAME, lambda icon, item: None, enabled=False),
             pystray.MenuItem(lambda _item: tr("Sair"), self.quit_app),
         )
-        with Image.open(os.path.join(get_runtime_resource_dir(), "snipvoice.ico")) as image:
-            if platform_support.IS_WINDOWS and (32, 32) in image.info.get("sizes", ()):
-                image.size = (32, 32)
-            tray_image = image.copy()
-        self.icon = pystray.Icon("snipvoice", tray_image, APP_DISPLAY_NAME, menu,
+        self._tray_light = platform_support.IS_WINDOWS and ui_theme.windows_taskbar_light()
+        self.icon = pystray.Icon("snipvoice", self._tray_image(self._tray_light), APP_DISPLAY_NAME, menu,
                                  **platform_support.tray_icon_options())
         if show_settings:
             self.open_meetings()
@@ -1315,6 +1313,21 @@ class Snipvoice:
             self.gui.run_mainloop()
         else:
             self.icon.run(setup=self.on_tray_ready)
+
+    @staticmethod
+    def _tray_image(light):
+        name = "snipvoice-tray-light.ico" if light else "snipvoice.ico"
+        with Image.open(os.path.join(get_runtime_resource_dir(), name)) as image:
+            if platform_support.IS_WINDOWS and (32, 32) in image.info.get("sizes", ()):
+                image.size = (32, 32)
+            return image.copy()
+
+    def _follow_taskbar_theme(self):
+        """Match the tray tile to the taskbar so only the glyph stands out."""
+        light = ui_theme.windows_taskbar_light()
+        if light != self._tray_light:
+            self._tray_light = light
+            self.icon.icon = self._tray_image(light)
 
     def _capture_voice_target(self):
         if VoiceTarget is None:
@@ -1483,6 +1496,8 @@ class Snipvoice:
         if self.icon is not None and getattr(self, "_tray_status_title", None) != tooltip:
             self._tray_status_title = tooltip
             self.icon.title = tooltip
+        if self.icon is not None and platform_support.IS_WINDOWS:
+            self._follow_taskbar_theme()
         if (snapshot.get("state") in {"starting", "recording", "paused", "stopping", "postprocessing"}
                 or snapshot.get("processing") and (snapshot.get("audio_export") or {}).get("stage")
                 in {"preparing", "encoding", "finalizing"}

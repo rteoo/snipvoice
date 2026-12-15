@@ -515,6 +515,12 @@ class PackagingExcludeTests(unittest.TestCase):
                 self.assertGreaterEqual((right - left) / size[0], 0.95, size)
                 self.assertGreaterEqual((bottom - top) / size[1], 0.95, size)
 
+    def test_light_tray_icon_ships_with_windows_builds(self):
+        with Image.open(os.path.join(ROOT, "source", "snipvoice-tray-light.ico")) as ico:
+            self.assertEqual(set(ico.info["sizes"]), {(16, 16), (20, 20), (24, 24), (32, 32)})
+        with open(os.path.join(ROOT, "build_release.bat"), encoding="utf-8") as handle:
+            self.assertIn('--add-data "%REPO_DIR%\\source\\snipvoice-tray-light.ico;."', handle.read())
+
     def test_release_icons_cover_desktop_sizes(self):
         png_path = os.path.join(ROOT, "source", "snipvoice-icon.png")
         ico_path = os.path.join(ROOT, "source", "snipvoice.ico")

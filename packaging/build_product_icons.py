@@ -23,6 +23,21 @@ def mac_canvas(master):
     return canvas
 
 
+def light_tile(master):
+    """Swap ink and paper for light taskbars; the amber dot keeps its color.
+
+    Ink #0A0A0A and paper #F5F5F5 sum to white, so inverting neutral pixels
+    maps one onto the other with their antialiased blends intact.
+    """
+    pixels = [
+        (255 - r, 255 - g, 255 - b, a) if max(r, g, b) - min(r, g, b) <= 16 else (r, g, b, a)
+        for r, g, b, a in master.get_flattened_data()
+    ]
+    light = Image.new("RGBA", master.size)
+    light.putdata(pixels)
+    return light
+
+
 def build_icons(masters):
     full = read_master(masters / "snipvoice-icon.png")
     small = read_master(masters / "snipvoice-icon-small.png")
@@ -38,6 +53,13 @@ def build_icons(masters):
     ]
     for destination in (source / "snipvoice.ico", tauri / "icon.ico"):
         frames[-1].save(destination, sizes=[frame.size for frame in frames], append_images=frames[:-1])
+
+    # Windows tray only: the light tile blends into a light taskbar the way
+    # the ink tile blends into a dark one, so only the glyph stands out.
+    light = light_tile(small).crop(TILE_BOX)
+    tray = [light.resize((size, size), Image.Resampling.LANCZOS) for size in WINDOWS_SIZES if size <= 32]
+    tray[-1].save(source / "snipvoice-tray-light.ico", sizes=[frame.size for frame in tray],
+                  append_images=tray[:-1])
 
     mac_small = mac_canvas(small)
     mac_canvas(full).save(source / "snipvoice.icns", append_images=[

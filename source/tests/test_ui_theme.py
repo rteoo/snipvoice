@@ -544,6 +544,12 @@ class AppearanceDetectionTests(unittest.TestCase):
         with mock.patch("ui_theme._windows_apps_use_light_theme", return_value=False):
             self.assertEqual(ui_theme._probe_kind(Exploding(), "windows"), "dark")
 
+    def test_taskbar_theme_reads_its_own_flag_and_defaults_to_dark(self):
+        for value, expected in ((True, True), (False, False), (None, False)):
+            with mock.patch("ui_theme._windows_personalize_flag", return_value=value) as flag:
+                self.assertIs(ui_theme.windows_taskbar_light(), expected)
+            flag.assert_called_once_with("SystemUsesLightTheme")
+
     def test_unset_or_invalid_preference_defaults_to_dark(self):
         for value in (None, "", "sepia", 1):
             self.assertEqual(ui_theme.normalize_preference(value), "dark")
