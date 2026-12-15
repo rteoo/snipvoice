@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.6.1 - Release candidate
+## 1.6.2 - Release candidate
+
+- On Windows, the floating recording indicator stays visible while the main window is minimized, as it already did when the window was closed to the tray.
+
+## 1.6.1 - 2026-12-15
 
 - The tray microphone is larger and bolder at small sizes, so it matches the icons around it.
 - On Windows, the tray icon follows the taskbar theme: a light tile on a light taskbar and the dark tile on a dark one. It switches when the theme changes.
