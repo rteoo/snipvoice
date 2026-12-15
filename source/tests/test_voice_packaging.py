@@ -380,6 +380,17 @@ class PackagingExcludeTests(unittest.TestCase):
             },
         )
 
+    def test_release_tags_build_native_runtimes_without_the_cache(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "bundles.yml"), encoding="utf-8") as handle:
+            workflow = handle.read()
+        restores = re.findall(r"- name: Restore [^\n]+\n\s+id: (\S+)\n\s+if: (.+)\n\s+uses: actions/cache@", workflow)
+        self.assertEqual(sorted(step for step, _ in restores),
+                         ["audio-cache", "audio-cache", "llama-cache", "llama-cache"])
+        self.assertEqual({condition for _, condition in restores}, {"github.ref_type != 'tag'"})
+        for step in ("audio-cache", "llama-cache"):
+            self.assertEqual(workflow.count(f"if: steps.{step}.outputs.cache-hit != 'true'"),
+                             3 if step == "llama-cache" else 2)
+
     def test_release_builds_pyav_from_the_clean_audio_recipe(self):
         workflow = os.path.join(ROOT, ".github", "workflows", "bundles.yml")
         recipe = os.path.join(ROOT, "packaging", "clean_audio_runtime.py")
@@ -388,7 +399,7 @@ class PackagingExcludeTests(unittest.TestCase):
         with open(recipe, encoding="utf-8") as handle:
             recipe_text = handle.read()
 
-        self.assertEqual(workflow_text.count("packaging/clean_audio_runtime.py"), 2)
+        self.assertEqual(workflow_text.count("python packaging/clean_audio_runtime.py"), 2)
         with open(
             os.path.join(ROOT, "source", "requirements-voice.txt"), encoding="utf-8"
         ) as handle:
