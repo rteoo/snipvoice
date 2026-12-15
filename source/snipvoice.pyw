@@ -130,6 +130,26 @@ RELAUNCH_FLAG = "--relaunch"
 RELAUNCH_LOCK_WAIT_SECONDS = 60
 
 
+class TrayIcon(pystray.Icon):
+    """The tray icon, whose Windows notifications carry the tray's own image.
+
+    pystray sends balloons without an icon flag, so Windows shows a generic
+    one. ``NIIF_USER | NIIF_LARGE_ICON`` with the tray's handle makes them use
+    the same (theme-matched) SnipVoice icon as the tray.
+    """
+
+    def _notify(self, message, title=None):
+        if not platform_support.IS_WINDOWS:
+            return super()._notify(message, title)
+        # ceiling: overrides pystray's private win32 backend (verified on 0.19.5);
+        # pin pystray or upstream a balloon-icon option if a release moves these.
+        self._assert_icon_handle()
+        self._message(0x1, 0x10,  # NIM_MODIFY, NIF_INFO
+                      szInfo=message, szInfoTitle=title or self.title or "",
+                      dwInfoFlags=0x4 | 0x20,  # NIIF_USER | NIIF_LARGE_ICON
+                      hBalloonIcon=self._icon_handle)
+
+
 def voice_history_status(value):
     """A saved dictation's written state and semantic tone."""
     labels = {
@@ -1304,7 +1324,7 @@ class Snipvoice:
             pystray.MenuItem(lambda _item: tr("Sair"), self.quit_app),
         )
         self._tray_light = platform_support.IS_WINDOWS and ui_theme.windows_taskbar_light()
-        self.icon = pystray.Icon("snipvoice", self._tray_image(self._tray_light), APP_DISPLAY_NAME, menu,
+        self.icon = TrayIcon("snipvoice",self._tray_image(self._tray_light), APP_DISPLAY_NAME, menu,
                                  **platform_support.tray_icon_options())
         if show_settings:
             self.open_meetings()

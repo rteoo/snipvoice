@@ -131,6 +131,26 @@ class RecordingIndicatorEntrypointTests(unittest.TestCase):
         self.assertLess(sum(dark.convert("RGB").getpixel(corner)), 100)
         self.assertGreater(sum(light.convert("RGB").getpixel(corner)), 600)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows balloon notifications")
+    def test_notifications_carry_the_tray_icon(self):
+        from app_module import snipvoice
+        from pystray._util import win32
+
+        fields = dict(win32.NOTIFYICONDATAW._fields_)
+        self.assertIn("dwInfoFlags", fields)
+        self.assertIn("hBalloonIcon", fields)
+        # A real icon owns a hidden window nobody pumps here, which blocks
+        # later broadcast messages; exercise the override on a stand-in.
+        icon = mock.Mock(title="Title", _icon_handle=1234)
+        with mock.patch.object(snipvoice.platform_support, "IS_WINDOWS", True):
+            snipvoice.TrayIcon._notify(icon, "Saved")
+        icon._assert_icon_handle.assert_called_once_with()
+        icon._message.assert_called_once_with(
+            win32.NIM_MODIFY, win32.NIF_INFO, szInfo="Saved", szInfoTitle="Title",
+            dwInfoFlags=0x4 | 0x20, hBalloonIcon=1234)
+        for name in ("_message", "_assert_icon_handle"):
+            self.assertTrue(callable(getattr(snipvoice.pystray.Icon, name, None)), name)
+
     def test_shutdown_stops_poll_and_hides_overlay(self):
         self.app._quitting.set()
         self.app._poll_recording_indicator(self.root)
