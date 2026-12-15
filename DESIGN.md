@@ -59,9 +59,14 @@ historical sections below apply to their recorded builds.
 
 The app mark follows Teô's ink, paper and amber product-icon rules. An outline
 microphone and one amber recording dot identify SnipVoice. The small drawing
-thickens the microphone through 32px, following the approach in SnipType and
-SnipScreen. Windows ICO frames fill their slots, and the ICNS tile is inset on
-the macOS grid. The manager, tray, installer and Store assets share this mark.
+enlarges and thickens the microphone through 32px so the tray glyph matches
+SnipType's visual weight, following the approach in SnipType and SnipScreen.
+Windows ICO frames fill their slots, and the ICNS tile is inset on the macOS
+grid. The manager, tray, installer and Store assets share this mark. On a
+light Windows taskbar (`SystemUsesLightTheme`) the tray and its notifications
+swap to `snipvoice-tray-light.ico`, the small drawing with ink and paper
+exchanged, so the tile blends in like the ink tile does on a dark taskbar; this
+light tile is a tray-only deviation from the ink-tile rule.
 
 `assets/product-icons.json` is the drawing source. Render it with the Teô
 checkout's `scripts/product_icon.py` and `--png`. Copy the full SVG to

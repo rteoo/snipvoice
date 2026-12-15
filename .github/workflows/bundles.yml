@@ -30,6 +30,7 @@ on:
       - "source/manager_window_probe.py"
       - "source/tests/test_manager_packaging.py"
       - "source/snipvoice.ico"
+      - "source/snipvoice-tray-light.ico"
       - "source/snipvoice.icns"
       - "source/snipvoice-icon.png"
       - "THIRD_PARTY_NOTICES.md"

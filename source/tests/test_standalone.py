@@ -354,7 +354,7 @@ class StandaloneTests(unittest.TestCase):
         with mock.patch.object(app.platform_support, "tk_runs_on_main_thread", return_value=True), \
                 mock.patch.object(app.platform_support, "hide_dock_icon", side_effect=lambda: events.append("dock")), \
                 mock.patch.object(app.platform_support, "tray_icon_options", return_value={}), \
-                mock.patch.object(app.pystray, "Icon", side_effect=lambda *args, **kwargs: events.append("tray") or icon):
+                mock.patch.object(app, "TrayIcon", side_effect=lambda *args, **kwargs: events.append("tray") or icon):
             self.instance.run()
         self.assertEqual(events, ["root", "dock", "tray", "loop"])
         icon.run_detached.assert_called_once_with(setup=self.instance.on_tray_ready)
@@ -377,7 +377,7 @@ class StandaloneTests(unittest.TestCase):
                 mock.patch.object(app.platform_support, "tray_icon_options", return_value={}), \
                 mock.patch.object(app.pystray, "MenuItem", side_effect=menu_item), \
                 mock.patch.object(app.pystray, "Menu", side_effect=lambda *entries: entries), \
-                mock.patch.object(app.pystray, "Icon", return_value=icon), \
+                mock.patch.object(app, "TrayIcon", return_value=icon), \
                 mock.patch.object(app.Image, "open", return_value=image):
             self.instance.run()
 

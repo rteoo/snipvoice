@@ -1774,17 +1774,30 @@ def normalize_preference(value):
     return value if value in {"system", "light", "dark"} else "dark"
 
 
-def _windows_apps_use_light_theme():
-    """Read the Windows app-theme preference; return ``None`` if unavailable."""
+def _windows_personalize_flag(name):
+    """Read one Windows theme preference; return ``None`` if unavailable."""
     try:
         import winreg
 
         path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
-            value, _kind = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            value, _kind = winreg.QueryValueEx(key, name)
         return bool(value)
     except (ImportError, OSError, TypeError, ValueError):
         return None
+
+
+def _windows_apps_use_light_theme():
+    return _windows_personalize_flag("AppsUseLightTheme")
+
+
+def windows_taskbar_light():
+    """True when the taskbar and tray use the light theme.
+
+    Windows themes the taskbar separately from apps (``SystemUsesLightTheme``);
+    an unreadable value means the dark taskbar Windows ships with.
+    """
+    return _windows_personalize_flag("SystemUsesLightTheme") is True
 
 
 def _probe_kind(widget, system):
