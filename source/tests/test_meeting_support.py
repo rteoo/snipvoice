@@ -19,6 +19,7 @@ from meeting_audio import NativeCapture
 from meeting_library import AnnotationConflict, MeetingLibrary
 from meeting_retention import ConfirmationRequired, OperationRecoveryError
 from meeting_store import MeetingStore, TrackUnavailableError
+from tests.transcript_fixture import seed_transcript
 from meeting_mixdown import MixdownCancelled, export_mixdown
 from meeting_storage import compact_capture
 from meeting_support import (
@@ -1898,13 +1899,13 @@ class MeetingControllerTests(unittest.TestCase):
             {"tracks": {"microphone": {"segments": []}}, "duration": 600}, "Long"
         )
         self.controller.store.finish(session)
-        revision = self.controller.store.begin_revision(session, "balanced", "auto")
-        for index in range(505):
-            self.controller.store.add_transcript(session, revision, {
+        revision = seed_transcript(self.controller.store, session, "balanced", "auto", (
+            {
                 "id": f"microphone:{index}:1", "track": "microphone",
                 "start": float(index), "end": float(index + 1), "text": str(index),
-            })
-        self.controller.store.finish_revision(session, revision)
+            }
+            for index in range(505)
+        ))
 
         first = self.controller.get_transcript_page(session, revision, 0, 100)
         last = self.controller.get_transcript_page(session, revision, 500, 100)
