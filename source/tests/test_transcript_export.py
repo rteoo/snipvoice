@@ -10,6 +10,15 @@ from meeting_files import export_transcript
 from meeting_store import MeetingStore
 from meeting_support import MeetingController
 from manager_library import LibraryActions
+from tests.transcript_fixture import seed_transcript
+
+
+def segments(texts):
+    for index, text in enumerate(texts):
+        yield {
+            "id": f"s{index}", "track": "microphone", "start": index * 5,
+            "end": index * 5 + 1, "text": text,
+        }
 
 
 class TranscriptExportTests(unittest.TestCase):
@@ -25,17 +34,21 @@ class TranscriptExportTests(unittest.TestCase):
 
     def revision(self, texts):
         revision = self.store.begin_revision(self.session, "synthetic", "pt")
-        for index, text in enumerate(texts):
-            self.store.add_transcript(self.session, revision, {
-                "id": f"s{index}", "track": "microphone", "start": index * 5,
-                "end": index * 5 + 1, "text": text,
-            })
+        for segment in segments(texts):
+            self.store.add_transcript(self.session, revision, segment)
         self.store.finish_revision(self.session, revision)
         return revision
 
+    def test_seed_transcript_rejects_recording_before_creating_a_revision(self):
+        active = self.store.begin({}, "Recording")
+        self.addCleanup(self.store.finish, active)
+        with self.assertRaisesRegex(ValueError, "recording"):
+            seed_transcript(self.store, active, "synthetic", "pt", segments(["First"]))
+        self.assertFalse(self.store.get(active).get("revisions"))
+
     def test_full_export_contains_all_segments_beyond_preview_and_page_limits(self):
         texts = [f"Segment {index:04d}: " + "word " * 300 for index in range(750)]
-        revision = self.revision(texts)
+        revision = seed_transcript(self.store, self.session, "synthetic", "pt", segments(texts))
         destination = self.root / "complete.txt"
         export_transcript(self.store, self.session, destination, revision=revision)
         result = destination.read_text(encoding="utf-8")

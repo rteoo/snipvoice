@@ -298,6 +298,26 @@ class MeetingStoreTests(unittest.TestCase):
         self.assertEqual(self.store.list_sessions(query="outra")[0]["id"], other)
         self.assertEqual(self.store.list_sessions(offset=10), [])
 
+    def test_each_transcript_append_syncs_the_revision_and_persists_its_count(self):
+        self.store.finish(self.session)
+        revision = self.store.begin_revision(self.session, "balanced", "pt-BR")
+        path = self.store._revision_path(self.session, revision)
+        synced_sizes = []
+        fsync = os.fsync
+
+        def track_sync(fd):
+            fsync(fd)
+            if os.path.samefile(fd, path):
+                synced_sizes.append(os.fstat(fd).st_size)
+
+        with mock.patch.object(os, "fsync", side_effect=track_sync):
+            for count in (1, 2):
+                self.store.add_transcript(self.session, revision, {"text": f"Segment {count}"})
+                self.assertEqual(len(synced_sizes), count)
+                self.assertEqual(synced_sizes[-1], os.path.getsize(path))
+                self.assertEqual(self.store.get(self.session)["revisions"][0]["segments"], count)
+        self.store.finish_revision(self.session, revision)
+
     def test_update_and_transcript_revision_are_additive(self):
         self.store.update(self.session, title="Novo", notes="Pauta", bookmarks=[{"time": 1.0, "label": "início"}])
         revision = self.store.begin_revision(self.session, "balanced", "pt-BR")
