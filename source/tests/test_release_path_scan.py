@@ -50,6 +50,21 @@ class ReleasePathScanTests(unittest.TestCase):
         self.assertIn("_internal/llama.dll", errors)
         self.assertNotIn("Synthetic", output + errors)
 
+    def test_scans_across_reads_without_loading_the_file(self):
+        raw = PROFILE.upper().encode() + PROFILE.replace("\\", "/").encode("utf-16-le")
+        self.write("binary", raw * 3)
+        with mock.patch.object(scanner, "BLOCK_SIZE", 7), \
+             mock.patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")):
+            self.assertEqual(scanner.scan(self.root, PROFILE), {"binary": 6})
+
+    def test_overlapping_prefixes_match_nonoverlapping_byte_counts(self):
+        raw = b"ababababa" * 3
+        self.write("binary", raw)
+        expected = sum(raw.count(pattern) for pattern in scanner.needles("aba"))
+        for size in range(1, 12):
+            with mock.patch.object(scanner, "BLOCK_SIZE", size):
+                self.assertEqual(scanner.scan(self.root, "aba"), {"binary": expected})
+
     def test_cli_passes_a_clean_tree(self):
         self.write("Snipvoice.exe", b"/rustc/0123/library/core/src/panic.rs ~\\.cargo\\registry")
         code, output, _ = self.run_main("--profile", PROFILE)

@@ -133,11 +133,16 @@ def run(
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
+def sha256_file(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def download(url: str, destination: Path, sha256: str) -> None:
     if not destination.exists():
         with urllib.request.urlopen(url) as response, destination.open("wb") as output:
             shutil.copyfileobj(response, output)
-    digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+    digest = sha256_file(destination)
     if digest != sha256:
         raise RuntimeError(f"SHA-256 mismatch for {destination.name}: {digest}")
 
@@ -325,7 +330,7 @@ def write_compliance(
     hashes = []
     for path in sorted(libraries.iterdir()):
         if path.is_file() and path.suffix.lower() in {".dll", ".dylib", ".so"}:
-            hashes.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")
+            hashes.append(f"{sha256_file(path)}  {path.name}")
     (output / "shared-library-sha256.txt").write_text(
         "\n".join(hashes) + "\n", encoding="ascii"
     )
@@ -511,7 +516,7 @@ def main() -> int:
     shutil.copy2(ffmpeg_archive, args.compliance_dir / ffmpeg_archive.name)
     shutil.copy2(lame_archive, args.compliance_dir / lame_archive.name)
     (args.compliance_dir / "PyAV-wheel-sha256.txt").write_text(
-        f"{hashlib.sha256(repaired_wheels[0].read_bytes()).hexdigest()}  {repaired_wheels[0].name}\n",
+        f"{sha256_file(repaired_wheels[0])}  {repaired_wheels[0].name}\n",
         encoding="ascii",
     )
     return 0
