@@ -5083,6 +5083,7 @@ class MeetingWindowSmokeTests(unittest.TestCase):
 
         # Windows' desktop-wide hit test can return the lock screen. Check
         # native stacking and clipping at every level inside our own window.
+        # This excludes other top-level windows and WM_NCHITTEST routing.
         import ctypes
         from ctypes import wintypes
 
@@ -5096,7 +5097,7 @@ class MeetingWindowSmokeTests(unittest.TestCase):
             parent = child.master
             point = wintypes.POINT(x - parent.winfo_rootx(), y - parent.winfo_rooty())
             hit = child_at(parent.winfo_id(), point, CWP_SKIPINVISIBLE)
-            self.assertEqual(hit, child.winfo_id(), f"Center of {button} obscured at {child}")
+            self.assertEqual(hit, child.winfo_id(), f"Center of {button} obscured or clipped at {child}")
             child = parent
 
     def test_every_parked_cancel_is_painted_above_its_slot_in_its_page(self):
