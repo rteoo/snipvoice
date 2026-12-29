@@ -53,7 +53,7 @@ class ReleasePathScanTests(unittest.TestCase):
     def test_scans_across_reads_without_loading_the_file(self):
         raw = PROFILE.upper().encode() + PROFILE.replace("\\", "/").encode("utf-16-le")
         self.write("binary", raw * 3)
-        with mock.patch.object(scanner, "BLOCK_SIZE", 7, create=True), \
+        with mock.patch.object(scanner, "BLOCK_SIZE", 7), \
              mock.patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")):
             self.assertEqual(scanner.scan(self.root, PROFILE), {"binary": 6})
 
@@ -62,7 +62,7 @@ class ReleasePathScanTests(unittest.TestCase):
         self.write("binary", raw)
         expected = sum(raw.count(pattern) for pattern in scanner.needles("aba"))
         for size in range(1, 12):
-            with mock.patch.object(scanner, "BLOCK_SIZE", size, create=True):
+            with mock.patch.object(scanner, "BLOCK_SIZE", size):
                 self.assertEqual(scanner.scan(self.root, "aba"), {"binary": expected})
 
     def test_cli_passes_a_clean_tree(self):
