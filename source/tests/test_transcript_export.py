@@ -39,6 +39,13 @@ class TranscriptExportTests(unittest.TestCase):
         self.store.finish_revision(self.session, revision)
         return revision
 
+    def test_seed_transcript_rejects_recording_before_creating_a_revision(self):
+        active = self.store.begin({}, "Recording")
+        self.addCleanup(self.store.finish, active)
+        with self.assertRaisesRegex(ValueError, "recording"):
+            seed_transcript(self.store, active, "synthetic", "pt", segments(["First"]))
+        self.assertFalse(self.store.get(active).get("revisions"))
+
     def test_full_export_contains_all_segments_beyond_preview_and_page_limits(self):
         texts = [f"Segment {index:04d}: " + "word " * 300 for index in range(750)]
         revision = seed_transcript(self.store, self.session, "synthetic", "pt", segments(texts))

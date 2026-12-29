@@ -4,7 +4,10 @@ import json
 
 
 def seed_transcript(store, session, profile, language, segments):
-    # Write the fixture in one pass. Recording tests exercise per-segment durability.
+    # Active sessions cache metadata and would overwrite the on-disk segment count.
+    if store.get(session, include_events=False)["status"] == "recording":
+        raise ValueError("Cannot seed a transcript while recording")
+    # Reader fixtures write in one pass. Store tests cover add_transcript appends.
     revision = store.begin_revision(session, profile, language)
     count = 0
     with open(store._revision_path(session, revision), "a", encoding="utf-8", newline="\n") as stream:
