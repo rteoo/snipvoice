@@ -237,7 +237,8 @@ def main():
         if destination.exists():
             raise RuntimeError("Output wheel already exists; choose a fresh wheel directory")
         shutil.copy2(wheel, destination)
-    digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+    with destination.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     requirement = output / "requirements-llama.lock"
     if requirement.exists():
         raise RuntimeError("Output requirements already exist; choose a fresh wheel directory")

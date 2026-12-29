@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import sys
 
+BLOCK_SIZE = 1024 * 1024
+
 
 def needles(profile):
     """Byte patterns for one profile path in the forms binaries store it."""
@@ -20,6 +22,24 @@ def needles(profile):
     return [form.lower().encode(encoding) for form in sorted(forms) for encoding in ("utf-8", "utf-16-le")]
 
 
+def _count(stream, patterns):
+    """Count non-overlapping matches per pattern, including those split across reads."""
+    tails = [b""] * len(patterns)
+    count = 0
+    while block := stream.read(BLOCK_SIZE):
+        # ASCII case folding also covers the ASCII letters in UTF-16LE.
+        folded = block.lower()
+        for index, pattern in enumerate(patterns):
+            data = tails[index] + folded
+            start = 0
+            while (match := data.find(pattern, start)) != -1:
+                count += 1
+                start = match + len(pattern)
+            # A new match can start only after the last one already counted.
+            tails[index] = data[max(start, len(data) - len(pattern) + 1):]
+    return count
+
+
 def scan(root, profile):
     """Return {relative file: match count} for files under root that embed profile."""
     patterns = needles(profile)
@@ -27,9 +47,8 @@ def scan(root, profile):
     for path in sorted(Path(root).rglob("*")):
         if not path.is_file():
             continue
-        # bytes.lower() folds only ASCII letters, which also covers UTF-16LE text.
-        content = path.read_bytes().lower()
-        count = sum(content.count(pattern) for pattern in patterns)
+        with path.open("rb") as stream:
+            count = _count(stream, patterns)
         if count:
             found[path.relative_to(root).as_posix()] = count
     return found
