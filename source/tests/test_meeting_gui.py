@@ -5074,16 +5074,43 @@ class MeetingWindowSmokeTests(unittest.TestCase):
                 self.root.update_idletasks()
                 self.assertEqual((row.winfo_reqwidth(), row.winfo_reqheight()), before)
 
+    def _assert_center_hits(self, button):
+        x = button.winfo_rootx() + button.winfo_width() // 2
+        y = button.winfo_rooty() + button.winfo_height() // 2
+        if sys.platform != "win32":
+            self.assertIs(self.root.winfo_containing(x, y), button)
+            return
+
+        # Windows' desktop-wide hit test can return the lock screen. Check
+        # native stacking and clipping at every level inside our own window.
+        # This excludes other top-level windows and WM_NCHITTEST routing.
+        import ctypes
+        from ctypes import wintypes
+
+        child_at = ctypes.WinDLL("user32").ChildWindowFromPointEx
+        child_at.argtypes = (wintypes.HWND, wintypes.POINT, wintypes.UINT)
+        child_at.restype = wintypes.HWND
+        CWP_SKIPINVISIBLE = 0x0001
+        top = button.winfo_toplevel()
+        child = button
+        while child is not top:
+            parent = child.master
+            point = wintypes.POINT(x - parent.winfo_rootx(), y - parent.winfo_rooty())
+            hit = child_at(parent.winfo_id(), point, CWP_SKIPINVISIBLE)
+            self.assertEqual(hit, child.winfo_id(), f"Center of {button} obscured or clipped at {child}")
+            child = parent
+
     def test_every_parked_cancel_is_painted_above_its_slot_in_its_page(self):
         view, notebook = self._ready_recorder()
         self.root.after_cancel(view.after_id)
         view.after_id = None
-        previous_topmost = view.window.attributes("-topmost")
+        previous_topmost = None
         try:
-            # Keep the synthetic fixture above the editor while checking real
-            # desktop hit targets; a foreign window can otherwise cover it.
-            view.window.attributes("-topmost", True)
-            view.window.lift()
+            if sys.platform != "win32":
+                # Keep other windows clear of Tk's desktop-wide hit test.
+                previous_topmost = view.window.attributes("-topmost")
+                view.window.attributes("-topmost", True)
+                view.window.lift()
             for name, panel, section in (
                     ("cross_cancel_button", "cross", None),
                     ("cancel_processing_button", None, "transcript"),
@@ -5112,15 +5139,14 @@ class MeetingWindowSmokeTests(unittest.TestCase):
                         canvas.yview_moveto(1)
                         self.root.update()
                     self.assertTrue(button.winfo_ismapped())
-                    center = (button.winfo_rootx() + button.winfo_width() // 2,
-                              button.winfo_rooty() + button.winfo_height() // 2)
                     # Mapped is insufficient: a later-created sibling can cover
                     # the label and intercept clicks while all size checks pass.
-                    self.assertIs(self.root.winfo_containing(*center), button)
+                    self._assert_center_hits(button)
                     view._show_cancel(button, False)
                     self.assertFalse(button.winfo_manager())
         finally:
-            view.window.attributes("-topmost", previous_topmost)
+            if previous_topmost is not None:
+                view.window.attributes("-topmost", previous_topmost)
 
     def test_readiness_strip_only_shows_an_actionable_recovery_notice(self):
         view, _notebook = self._ready_recorder()
